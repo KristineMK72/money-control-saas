@@ -431,7 +431,7 @@ export default function IncomePageClient() {
           </div>
 
           <div className="mt-6">
-            <BenBubble text="Scan a deposit screenshot, check the lines Ben found, then Save Selected Income. That is what writes to the ledger." />
+            <BenBubble message="Scan a deposit screenshot, check the lines Ben found, then Save Selected Income. That is what writes to the ledger." />
           </div>
         </div>
       </section>
