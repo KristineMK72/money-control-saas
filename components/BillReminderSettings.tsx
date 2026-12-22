@@ -1,0 +1,134 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  areBillRemindersEnabled,
+  notificationPermission,
+  requestNotificationPermission,
+  setBillRemindersEnabled,
+} from "@/lib/reminders/billNotifications";
+
+export default function BillReminderSettings() {
+  const [enabled, setEnabled] = useState(false);
+  const [perm, setPerm] = useState<
+    NotificationPermission | "unsupported" | "unknown"
+  >("unknown");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+
+  useEffect(() => {
+    setEnabled(areBillRemindersEnabled());
+    setPerm(notificationPermission());
+  }, []);
+
+  async function enableReminders() {
+    setBusy(true);
+    setNote("");
+    const result = await requestNotificationPermission();
+    setPerm(result);
+
+    if (result === "unsupported") {
+      setNote("This browser does not support notification pop-ups.");
+      setBusy(false);
+      return;
+    }
+    if (result === "denied") {
+      setNote(
+        "Notifications are blocked. Enable them in your browser or phone settings for askben.buzz, then try again."
+      );
+      setBusy(false);
+      return;
+    }
+
+    setBillRemindersEnabled(true);
+    setEnabled(true);
+    setNote(
+      "Reminders on. AskBen will pop up when a bill or debt is due within 3 days (and when overdue)."
+    );
+    setBusy(false);
+  }
+
+  function disableReminders() {
+    setBillRemindersEnabled(false);
+    setEnabled(false);
+    setNote("Bill reminders turned off.");
+  }
+
+  return (
+    <div
+      className="rounded-2xl p-4"
+      style={{
+        border: "1px solid rgba(201,168,76,.28)",
+        background: "rgba(0,0,0,.45)",
+      }}
+    >
+      <h2 className="mb-2 font-cinzel text-lg font-bold text-[#c9a84c]">
+        Bill & debt reminders
+      </h2>
+      <p className="mb-3 text-sm text-[#d6c09a]">
+        Get a phone or computer pop-up when something is due in the next 3 days
+        or overdue. Works best if you add AskBen to your home screen.
+      </p>
+
+      <div className="space-y-3">
+        <div
+          className="flex items-center justify-between rounded-xl px-4 py-3"
+          style={{
+            background: "rgba(107,68,35,.14)",
+            border: "1px solid rgba(201,168,76,.22)",
+          }}
+        >
+          <span className="font-cinzel text-sm font-bold text-[#f5e6c8]">
+            Status
+          </span>
+          <span
+            className="rounded-full px-4 py-1 text-xs font-bold"
+            style={{
+              background: enabled ? "#c9a84c" : "rgba(0,0,0,.35)",
+              color: enabled ? "#1a0f0a" : "#9a7d5a",
+            }}
+          >
+            {enabled ? "On" : "Off"}
+          </span>
+        </div>
+
+        <p className="text-xs text-[#9a7d5a]">
+          Browser permission:{" "}
+          {perm === "unknown"
+            ? "…"
+            : perm === "unsupported"
+              ? "not supported"
+              : perm}
+        </p>
+
+        {enabled ? (
+          <button
+            type="button"
+            onClick={disableReminders}
+            className="w-full rounded-xl px-5 py-3 font-cinzel font-bold text-[#c9a84c]"
+            style={{
+              background: "rgba(107,68,35,.18)",
+              border: "1px solid rgba(201,168,76,.35)",
+            }}
+          >
+            Turn reminders off
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void enableReminders()}
+            className="w-full rounded-xl px-5 py-3 font-cinzel font-bold disabled:opacity-50"
+            style={{ background: "#c9a84c", color: "#1a0f0a" }}
+          >
+            {busy ? "Requesting permission…" : "Enable bill reminders"}
+          </button>
+        )}
+
+        {note && (
+          <p className="text-center text-xs font-cinzel text-[#c9a84c]">{note}</p>
+        )}
+      </div>
+    </div>
+  );
+}
