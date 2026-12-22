@@ -1,3 +1,7 @@
 "use client";
 
-export { default } from "@/components/SettingsPage";
+import SettingsPage from "@/components/SettingsPage";
+
+export default function Page() {
+  return <SettingsPage />;
+}
