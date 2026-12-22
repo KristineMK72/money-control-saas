@@ -9,53 +9,84 @@ export type ScanIncomeRow = {
   selected: boolean;
 };
 
-const NET_LABEL =
-  /net\s*pay|net\s*earnings|take[\s-]*home|direct\s*deposit|net\s*amount|amount\s*deposited|paid\s*to\s*you|you\s*(received|were\s*paid)|deposit\s*amount|net\s*check/i;
+/** Extract all $ amounts from a line (handles Current | YTD columns). */
+function amountsOnLine(line: string): number[] {
+  const out: number[] = [];
+  const re = /\$?\s*(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line)) !== null) {
+    const n = Number(`${m[1].replace(/,/g, "")}.${m[2]}`);
+    if (Number.isFinite(n) && n > 0) out.push(n);
+  }
+  return out;
+}
 
-const GROSS_LABEL =
-  /gross\s*pay|gross\s*earnings|gross\s*wages|total\s*earnings|current\s*gross|ytd\s*gross|gross\s*income/i;
+/**
+ * ADP often prints:  Label .... Current .... YTD
+ * Prefer the first (Current) amount when two are present.
+ */
+function pickCurrentAmount(amounts: number[]): number | null {
+  if (amounts.length === 0) return null;
+  return amounts[0];
+}
 
-const GROSS_NAME =
-  /\bgross\b|total\s*earnings|ytd/i;
-
-const NET_NAME =
-  /net\s*pay|take[\s-]*home|direct\s*deposit|net\b/i;
-
-function parseMoneyNearLabel(text: string, labelRe: RegExp): number | null {
-  const lines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-
+function findLabeledAmount(
+  lines: string[],
+  labelTest: (line: string) => boolean
+): number | null {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (!labelRe.test(line)) continue;
+    if (!labelTest(line)) continue;
 
-    // Amount on same line after the label
-    const same = line.match(
-      /\$?\s*(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{2}))?/
-    );
-    if (same) {
-      const dollars = same[1].replace(/,/g, "");
-      const cents = same[2] ?? "00";
-      const n = Number(`${dollars}.${cents}`);
-      if (Number.isFinite(n) && n > 0) return n;
-    }
+    // Prefer amount(s) on the same line (rightmost group is often YTD — take first/Current)
+    const same = amountsOnLine(line);
+    if (same.length > 0) return pickCurrentAmount(same);
 
-    // Amount on the next 1–2 lines (common ADP layout)
-    for (let j = i + 1; j <= Math.min(i + 2, lines.length - 1); j++) {
-      const m = lines[j].match(
-        /\$?\s*(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{2}))?/
-      );
-      if (!m) continue;
-      const dollars = m[1].replace(/,/g, "");
-      const cents = m[2] ?? "00";
-      const n = Number(`${dollars}.${cents}`);
-      if (Number.isFinite(n) && n > 0) return n;
+    // Amount on following lines (label alone, then numbers)
+    for (let j = i + 1; j <= Math.min(i + 3, lines.length - 1); j++) {
+      // Stop if we hit another major label
+      if (
+        /gross\s*pay|net\s*pay|take[\s-]*home|federal|fica|medicare|deduction/i.test(
+          lines[j]
+        ) &&
+        !labelTest(lines[j])
+      ) {
+        break;
+      }
+      const next = amountsOnLine(lines[j]);
+      if (next.length > 0) return pickCurrentAmount(next);
     }
   }
-
   return null;
+}
+
+function isNetLabel(line: string): boolean {
+  const l = line.toLowerCase();
+  // Avoid matching "net" inside unrelated words; require pay-context
+  if (/ytd\s*net/.test(l)) return false; // YTD net can still be OK but prefer current
+  return (
+    /net\s*pay/.test(l) ||
+    /take[\s-]*home/.test(l) ||
+    /net\s*earnings/.test(l) ||
+    /net\s*check/.test(l) ||
+    /amount\s*deposited/.test(l) ||
+    /direct\s*deposit/.test(l) ||
+    /paid\s*to\s*you/.test(l) ||
+    /^net\b/.test(l.trim()) ||
+    /\bnet\s*pay\b/.test(l)
+  );
+}
+
+function isGrossLabel(line: string): boolean {
+  const l = line.toLowerCase();
+  return (
+    /gross\s*pay/.test(l) ||
+    /gross\s*earnings/.test(l) ||
+    /gross\s*wages/.test(l) ||
+    /current\s*gross/.test(l) ||
+    (/total\s*earnings/.test(l) && !/net/.test(l)) ||
+    (/^gross\b/.test(l.trim()) && !/net/.test(l))
+  );
 }
 
 function looksLikePaystub(text: string): boolean {
@@ -80,35 +111,71 @@ function pickPaystubRows(
 ): ScanIncomeRow[] | null {
   if (!looksLikePaystub(text)) return null;
 
-  const net = parseMoneyNearLabel(text, NET_LABEL);
-  const gross = parseMoneyNearLabel(text, GROSS_LABEL);
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
 
-  // Prefer net / take-home when we found it
-  if (net && net > 0) {
-    // If we also found gross and net looks wrong (net > gross), still keep net if labeled
-    return [
-      {
-        source_name: "Take-home pay (net)",
-        amount: clampMoney(net),
-        date_iso: fallbackDate || todayLocalISO(),
-        selected: true,
-      },
-    ];
+  let net = findLabeledAmount(lines, isNetLabel);
+  let gross = findLabeledAmount(lines, isGrossLabel);
+
+  // Sanity: take-home must be less than gross when both exist
+  if (net != null && gross != null && net >= gross) {
+    // Likely grabbed gross or YTD by mistake — try alternate amounts on net lines
+    net = null;
+    for (let i = 0; i < lines.length; i++) {
+      if (!isNetLabel(lines[i])) continue;
+      const all = [
+        ...amountsOnLine(lines[i]),
+        ...(i + 1 < lines.length ? amountsOnLine(lines[i + 1]) : []),
+      ];
+      // Prefer the smallest positive amount under gross (current net, not YTD)
+      const underGross = all.filter((a) => a > 0 && a < gross!);
+      if (underGross.length > 0) {
+        net = Math.min(...underGross);
+        break;
+      }
+    }
   }
 
-  // Fall through so generic parser can try; mark gross lines for de-selection later
-  if (gross && gross > 0) {
-    return [
-      {
-        source_name: "Gross pay (edit to net if needed)",
+  // If still no net, search whole text for "Net Pay" patterns with amount after
+  if (net == null) {
+    const m = text.match(
+      /net\s*pay[^\d$]{0,40}\$?\s*(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})/i
+    );
+    if (m) {
+      const n = Number(`${m[1].replace(/,/g, "")}.${m[2]}`);
+      if (Number.isFinite(n) && n > 0 && (gross == null || n < gross)) net = n;
+    }
+  }
+
+  const date = fallbackDate || todayLocalISO();
+  const rows: ScanIncomeRow[] = [];
+
+  if (net != null && net > 0) {
+    rows.push({
+      source_name: "Take-home pay (net)",
+      amount: clampMoney(net),
+      date_iso: date,
+      selected: true,
+    });
+  }
+
+  if (gross != null && gross > 0) {
+    // Always show gross unchecked so user can compare
+    const already =
+      net != null && Math.abs(clampMoney(gross) - clampMoney(net)) < 0.01;
+    if (!already) {
+      rows.push({
+        source_name: "Gross pay (not take-home)",
         amount: clampMoney(gross),
-        date_iso: fallbackDate || todayLocalISO(),
+        date_iso: date,
         selected: false,
-      },
-    ];
+      });
+    }
   }
 
-  return null;
+  return rows.length > 0 ? rows : null;
 }
 
 export async function scanIncomeFromFile(
@@ -117,16 +184,28 @@ export async function scanIncomeFromFile(
 ): Promise<{ rows: ScanIncomeRow[]; error?: string; ocrHint?: string }> {
   try {
     const { text } = await ocrImageFile(imageFile);
+    const date = fallbackDate || todayLocalISO();
 
-    // ADP / paystub path: prefer take-home over gross
-    const paystubRows = pickPaystubRows(text, fallbackDate);
-    if (paystubRows && paystubRows.some((r) => r.selected && r.amount > 0)) {
-      return {
-        rows: paystubRows,
-        ocrHint: "Detected a paystub — using net / take-home pay when labeled.",
-      };
+    // Paystub / ADP: resolve net vs gross carefully
+    const paystubRows = pickPaystubRows(text, date);
+    if (paystubRows && paystubRows.some((r) => r.amount > 0)) {
+      const netRow = paystubRows.find((r) => r.selected);
+      const grossRow = paystubRows.find((r) => /gross/i.test(r.source_name));
+      let hint =
+        "Paystub detected. Net / take-home is checked; gross is left unchecked.";
+      if (netRow && grossRow && netRow.amount >= grossRow.amount) {
+        hint =
+          "Could not confirm net < gross — please edit the take-home amount before saving.";
+      } else if (!netRow && grossRow) {
+        hint =
+          "Only gross was found. Edit that amount to your take-home (net) pay, then check the box and save.";
+        grossRow.selected = false;
+        grossRow.source_name = "Gross pay — change to net before saving";
+      }
+      return { rows: paystubRows, ocrHint: hint };
     }
 
+    // Generic multi-line deposits / earnings
     const parsed = parseTransactionsScreenshot(text);
     const incomeKeywords =
       /doordash|dasher|uber|lyft|instacart|spark|favor|grubhub|payroll|direct deposit|deposit|payout|earnings|tips?|wages|salary|refund|venmo|cash app|zelle|stripe|paypal|adp|net pay|take[\s-]*home/i;
@@ -139,63 +218,34 @@ export async function scanIncomeFromFile(
     );
     const pool = preferred.length > 0 ? preferred : parsed;
 
-    const incomeRows = pool
+    const incomeRows: ScanIncomeRow[] = pool
       .map((row) => {
         const name = (row.merchant || "Income").slice(0, 120);
-        const isGross = GROSS_NAME.test(name) || GROSS_LABEL.test(name);
-        const isNet = NET_NAME.test(name) || NET_LABEL.test(name);
+        const isGross = /gross/i.test(name);
+        const isNet = /net\s*pay|take[\s-]*home|direct\s*deposit/i.test(name);
         return {
           source_name: isNet
-            ? name.match(NET_NAME)
-              ? name
-              : "Take-home pay (net)"
+            ? "Take-home pay (net)"
             : isGross
-              ? `${name} (gross)`
+              ? "Gross pay (not take-home)"
               : name,
           amount: Math.abs(clampMoney(row.amount)),
           date_iso:
             row.dateText && /^\d{4}-\d{2}-\d{2}$/.test(row.dateText)
               ? row.dateText
-              : fallbackDate || todayLocalISO(),
-          // Prefer net lines; leave gross unchecked by default
+              : date,
           selected: isGross ? false : true,
         };
       })
       .filter((row) => row.amount > 0 && Number.isFinite(row.amount));
 
-    // If both gross and net-looking rows exist, keep only net selected
-    const hasNet = incomeRows.some(
-      (r) => NET_NAME.test(r.source_name) || /take-home|net pay/i.test(r.source_name)
-    );
-    const adjusted = hasNet
-      ? incomeRows.map((r) => ({
-          ...r,
-          selected:
-            NET_NAME.test(r.source_name) ||
-            /take-home|net pay/i.test(r.source_name)
-              ? true
-              : GROSS_NAME.test(r.source_name) || /\(gross\)/i.test(r.source_name)
-                ? false
-                : r.selected,
-        }))
-      : incomeRows;
-
     const seen = new Set<string>();
-    const unique = adjusted.filter((row) => {
+    const unique = incomeRows.filter((row) => {
       const key = `${row.source_name}|${row.amount}|${row.date_iso}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     });
-
-    // If paystub path only found unchecked gross, still return it so user can edit
-    if (unique.length === 0 && paystubRows && paystubRows.length > 0) {
-      return {
-        rows: paystubRows,
-        ocrHint:
-          "Found gross pay only. Uncheck or edit the amount to your take-home (net) before saving.",
-      };
-    }
 
     if (unique.length === 0) {
       return {
@@ -207,9 +257,10 @@ export async function scanIncomeFromFile(
 
     return {
       rows: unique,
-      ocrHint: hasNet
-        ? "Net / take-home lines are checked; gross is left unchecked."
-        : undefined,
+      ocrHint:
+        unique.length > 1
+          ? `Found ${unique.length} lines. Uncheck any you do not want, edit amounts, then Save.`
+          : undefined,
     };
   } catch (error) {
     console.error(error);
