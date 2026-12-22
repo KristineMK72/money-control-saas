@@ -94,7 +94,7 @@ export default function IncomePageClient() {
 
   function showMsg(text: string) {
     setMessage(text);
-    setTimeout(() => setMessage(""), 4000);
+    setTimeout(() => setMessage(""), 6000);
   }
 
   async function handleScanIncome() {
@@ -117,8 +117,10 @@ export default function IncomePageClient() {
 
     setScanRows(result.rows);
     setDrawer("scan");
+    const selectedCount = result.rows.filter((r) => r.selected).length;
     showMsg(
-      `Ben found ${result.rows.length} income line${result.rows.length === 1 ? "" : "s"}. Review, then Save.`
+      result.ocrHint ||
+        `Ben found ${result.rows.length} line${result.rows.length === 1 ? "" : "s"} (${selectedCount} selected). Review, then Save.`
     );
   }
 
@@ -280,7 +282,7 @@ export default function IncomePageClient() {
             <div className="space-y-4">
               <PaperScrollScanner
                 title="Scan Income Proof"
-                description="Upload a DoorDash screenshot, paycheck, deposit, or income proof. Ben drafts the lines; you approve before saving."
+                description="ADP paystubs prefer net / take-home pay over gross. Deposit screenshots can import multiple lines."
                 file={imageFile}
                 busy={scanning}
                 onFileChange={setImageFile}
@@ -290,7 +292,7 @@ export default function IncomePageClient() {
               {scanRows.length > 0 && (
                 <div className="grid gap-2">
                   <p className="text-xs text-[#d6c09a]">
-                    Edit any line if needed. Nothing is stored until you tap Save Selected Income.
+                    For ADP: use the net / take-home line. Gross is left unchecked when both appear. Edit amounts before saving.
                   </p>
                   {scanRows.map((row, index) => (
                     <div
@@ -385,7 +387,7 @@ export default function IncomePageClient() {
                 min="0"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
-                placeholder="Amount"
+                placeholder="Amount (take-home / net)"
                 className="w-full rounded-xl bg-[#f5e6c8] px-3 py-3 text-[#2d1810]"
               />
               <input
@@ -431,7 +433,7 @@ export default function IncomePageClient() {
           </div>
 
           <div className="mt-6">
-            <BenBubble message="Scan a deposit screenshot, check the lines Ben found, then Save Selected Income. That is what writes to the ledger." />
+            <BenBubble message="For ADP, Ben looks for Net Pay / take-home first—not gross. Check the amount before you save." />
           </div>
         </div>
       </section>
