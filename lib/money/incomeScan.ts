@@ -7,17 +7,214 @@ export type ScanIncomeRow = {
   amount: number;
   date_iso: string;
   selected: boolean;
+  /** Hours worked for this paycheck, when known (ADP Statements). */
+  hours?: number | null;
 };
 
-function amountsOnLine(line: string): number[] {
+const MONTH: Record<string, string> = {
+  jan: "01",
+  january: "01",
+  feb: "02",
+  february: "02",
+  mar: "03",
+  march: "03",
+  apr: "04",
+  april: "04",
+  may: "05",
+  jun: "06",
+  june: "06",
+  jul: "07",
+  july: "07",
+  aug: "08",
+  august: "08",
+  sep: "09",
+  sept: "09",
+  september: "09",
+  oct: "10",
+  october: "10",
+  nov: "11",
+  november: "11",
+  dec: "12",
+  december: "12",
+};
+
+/** Dollar amounts only — requires $ or a value that looks like pay (usually >= 100). */
+function moneyOnLine(line: string): number[] {
   const out: number[] = [];
-  const re = /\$?\s*(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})/g;
+  // Prefer explicit $
+  const withDollar = /\$\s*(\d{1,3}(?:,\d{3})*|\d+)\.(\d{2})/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(line)) !== null) {
+  while ((m = withDollar.exec(line)) !== null) {
     const n = Number(`${m[1].replace(/,/g, "")}.${m[2]}`);
     if (Number.isFinite(n) && n > 0) out.push(n);
   }
+  if (out.length > 0) return out;
+
+  // Fallback: large amounts without $ (still not hour-sized)
+  const bare = /(?<!\d)(\d{1,3}(?:,\d{3})+|\d{3,})\.(\d{2})(?!\d)/g;
+  while ((m = bare.exec(line)) !== null) {
+    const n = Number(`${m[1].replace(/,/g, "")}.${m[2]}`);
+    // Skip hour-like values (under $80 without a $ sign)
+    if (Number.isFinite(n) && n >= 80) out.push(n);
+  }
   return out;
+}
+
+/** Hours: number without $, typically 1–80 with optional decimals (e.g. 39.17). */
+function hoursOnLine(line: string): number | null {
+  if (/\$/.test(line)) return null;
+  if (/gross|take\s*home|net\s*pay|pay/i.test(line) && !/hours?/i.test(line))
+    return null;
+
+  const m = line.match(/(?<!\d)(\d{1,2})\.(\d{1,2})(?!\d)/);
+  if (!m) {
+    const whole = line.match(/(?<!\d)([1-9]\d?)(?!\d)/);
+    if (whole) {
+      const h = Number(whole[1]);
+      if (h >= 1 && h <= 80) return h;
+    }
+    return null;
+  }
+  const h = Number(`${m[1]}.${m[2]}`);
+  if (h >= 1 && h <= 80) return h;
+  return null;
+}
+
+function parseDateLine(line: string): string | null {
+  const m = line.match(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2}),?\s+(20\d{2})\b/i
+  );
+  if (!m) return null;
+  const month = MONTH[m[1].toLowerCase()];
+  if (!month) return null;
+  const day = String(Number(m[2])).padStart(2, "0");
+  return `${m[3]}-${month}-${day}`;
+}
+
+function looksLikeAdpStatementsList(text: string): boolean {
+  const t = text.toLowerCase();
+  const hasStatements =
+    t.includes("statements") ||
+    t.includes("activity") ||
+    (t.includes("gross") && t.includes("take home")) ||
+    (t.includes("gross") && t.includes("take-home"));
+  const dateCount = (
+    text.match(
+      /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+20\d{2}\b/gi
+    ) || []
+  ).length;
+  return hasStatements && dateCount >= 2;
+}
+
+/**
+ * ADP "Statements & Activity" list:
+ *   Dec 24, 2026
+ *   Gross / Take Home / Hours
+ *   $1,116.35  $838.35  39.17
+ * Returns one row per paycheck using Take Home only.
+ */
+function parseAdpStatementsList(
+  text: string,
+  fallbackDate: string
+): ScanIncomeRow[] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  type Period = {
+    date_iso: string;
+    moneys: number[];
+    hours: number | null;
+  };
+
+  const periods: Period[] = [];
+  let current: Period | null = null;
+
+  function startPeriod(date_iso: string) {
+    current = { date_iso, moneys: [], hours: null };
+    periods.push(current);
+  }
+
+  for (const line of lines) {
+    const dateIso = parseDateLine(line);
+    if (dateIso) {
+      startPeriod(dateIso);
+      // Same line might also carry numbers (rare)
+    }
+
+    if (!current) {
+      // Numbers before first date — ignore for multi-list
+      continue;
+    }
+
+    // Skip pure header lines
+    if (/^gross\b/i.test(line) && !/\d/.test(line)) continue;
+    if (/^take\s*home\b/i.test(line) && !/\d/.test(line)) continue;
+    if (/^hours?\b/i.test(line) && !/\d/.test(line)) continue;
+
+    for (const n of moneyOnLine(line)) {
+      if (!current.moneys.includes(n)) current.moneys.push(n);
+    }
+
+    // Hours: only from lines that look like hours, never from $ amounts
+    if (/hours?/i.test(line) || !/\$/.test(line)) {
+      const h = hoursOnLine(line);
+      // Don't treat a money value as hours
+      if (h != null && !current.moneys.some((x) => Math.abs(x - h) < 0.001)) {
+        // Prefer hour values in the typical range when multiple candidates
+        if (current.hours == null || (h >= 5 && h <= 60)) {
+          current.hours = h;
+        }
+      }
+    }
+  }
+
+  const rows: ScanIncomeRow[] = [];
+
+  for (const p of periods) {
+    if (p.moneys.length === 0) continue;
+
+    // Two money values: larger = gross, smaller = take-home
+    let takeHome: number;
+    let gross: number | null = null;
+    if (p.moneys.length >= 2) {
+      const sorted = [...p.moneys].sort((a, b) => b - a);
+      gross = sorted[0];
+      takeHome = sorted[1];
+      // If more than 2, pick the second-largest under gross as take-home
+      for (const n of sorted) {
+        if (n < gross) {
+          takeHome = n;
+          break;
+        }
+      }
+    } else {
+      takeHome = p.moneys[0];
+    }
+
+    // Reject hour-sized "pay" when we only found one small number without $
+    if (takeHome < 80 && p.moneys.length === 1 && p.hours != null) {
+      continue;
+    }
+
+    rows.push({
+      source_name: "Take-home pay (net)",
+      amount: clampMoney(takeHome),
+      date_iso: p.date_iso || fallbackDate || todayLocalISO(),
+      selected: true,
+      hours:
+        p.hours != null && p.hours >= 1 && p.hours <= 80
+          ? Math.round(p.hours * 100) / 100
+          : null,
+    });
+  }
+
+  return rows;
+}
+
+function amountsOnLine(line: string): number[] {
+  return moneyOnLine(line);
 }
 
 function pickCurrentAmount(amounts: number[]): number | null {
@@ -128,7 +325,7 @@ function pickPaystubRows(
 
   if (net == null) {
     const m = text.match(
-      /net\s*pay[^\d$]{0,40}\$?\s*(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})/i
+      /(?:net\s*pay|take\s*home)[^\d$]{0,40}\$\s*(\d{1,3}(?:,\d{3})*|\d+)\.(\d{2})/i
     );
     if (m) {
       const n = Number(`${m[1].replace(/,/g, "")}.${m[2]}`);
@@ -172,6 +369,18 @@ export async function scanIncomeFromFile(
     const { text } = await ocrImageFile(imageFile);
     const date = fallbackDate || todayLocalISO();
 
+    // 1) ADP Statements & Activity multi-paycheck list
+    if (looksLikeAdpStatementsList(text)) {
+      const listRows = parseAdpStatementsList(text, date);
+      if (listRows.length > 0) {
+        return {
+          rows: listRows,
+          ocrHint: `Found ${listRows.length} paycheck${listRows.length === 1 ? "" : "s"} (take-home). Hours are saved in the note when detected. Uncheck any you do not want.`,
+        };
+      }
+    }
+
+    // 2) Single paystub detail
     const paystubRows = pickPaystubRows(text, date);
     if (paystubRows && paystubRows.some((r) => r.amount > 0)) {
       const netRow = paystubRows.find((r) => r.selected);
@@ -190,6 +399,7 @@ export async function scanIncomeFromFile(
       return { rows: paystubRows, ocrHint: hint };
     }
 
+    // 3) Generic deposits
     const parsed = parseTransactionsScreenshot(text);
     const incomeKeywords =
       /doordash|dasher|uber|lyft|instacart|spark|favor|grubhub|payroll|direct deposit|deposit|payout|earnings|tips?|wages|salary|refund|venmo|cash app|zelle|stripe|paypal|adp|net pay|take[\s-]*home/i;
@@ -207,13 +417,15 @@ export async function scanIncomeFromFile(
         const name = (row.merchant || "Income").slice(0, 120);
         const isGross = /gross/i.test(name);
         const isNet = /net\s*pay|take[\s-]*home|direct\s*deposit/i.test(name);
+        // Skip tiny amounts that are almost certainly hours misread as pay
+        const amt = Math.abs(clampMoney(row.amount));
         return {
           source_name: isNet
             ? "Take-home pay (net)"
             : isGross
               ? "Gross pay (not take-home)"
               : name,
-          amount: Math.abs(clampMoney(row.amount)),
+          amount: amt,
           date_iso:
             row.dateText && /^\d{4}-\d{2}-\d{2}$/.test(row.dateText)
               ? row.dateText
@@ -221,7 +433,9 @@ export async function scanIncomeFromFile(
           selected: isGross ? false : true,
         };
       })
-      .filter((row) => row.amount > 0 && Number.isFinite(row.amount));
+      .filter((row) => row.amount > 0 && Number.isFinite(row.amount))
+      // Drop hour-like noise from generic path when many larger pays exist
+      .filter((row) => row.amount >= 50 || pool.length <= 2);
 
     const seen = new Set<string>();
     const unique = incomeRows.filter((row) => {
@@ -264,15 +478,22 @@ export function buildIncomeInsertPayload(
     .map((row) => {
       const amount = Math.abs(clampMoney(row.amount));
       const date_iso =
-        row.date_iso && /^\d{4}-\d{2}-\d{2}$/.test(String(row.date_iso).slice(0, 10))
+        row.date_iso &&
+        /^\d{4}-\d{2}-\d{2}$/.test(String(row.date_iso).slice(0, 10))
           ? String(row.date_iso).slice(0, 10)
           : todayLocalISO();
+
+      const noteParts = ["Imported from scanner"];
+      if (row.hours != null && row.hours > 0) {
+        noteParts.push(`Hours: ${row.hours}`);
+      }
+
       return {
         user_id: userId,
         source_name: (row.source_name || "Income").trim() || "Income",
         amount,
         date_iso,
-        note: "Imported from scanner",
+        note: noteParts.join(" • "),
       };
     })
     .filter((row) => row.amount > 0);
