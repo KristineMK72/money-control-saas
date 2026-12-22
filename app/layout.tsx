@@ -13,8 +13,9 @@ import MobileMenu from "@/components/MobileMenu";
 import GovernorHeader from "@/components/GovernorHeader";
 import GlobalBenAdvisor from "@/components/GlobalBenAdvisor";
 import SwipeHeader from "@/components/SwipeHeader";
-import { VisitorTracker } from "@/components/VisitorTracker"; // adjust path if needed
+import { VisitorTracker } from "@/components/VisitorTracker";
 import TownCrierBriefing from "@/components/TownCrierBriefing";
+import BillReminderWatcher from "@/components/BillReminderWatcher";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 
@@ -73,7 +74,6 @@ export const viewport: Viewport = {
   themeColor: "#050505",
 };
 
-// Strict Clean Menu: Income-plan and Debt are GONE. benworld mapped cleanly to Franklin's Landing.
 const navLinks = [
   { href: "/", label: "Home" },
   { href: "/world", label: "Franklin’s Landing" },
@@ -135,6 +135,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <BenWorldBackground />
         <VisitorTracker />
         <TownCrierBriefing />
+        <BillReminderWatcher />
         <AppInitializer>
           <SwipeHeader>
             <div
@@ -148,7 +149,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                 position: "relative",
               }}
             >
-              {/* Top Bar */}
               <div
                 style={{
                   display: "flex",
@@ -158,7 +158,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                   flexWrap: "wrap",
                 }}
               >
-                {/* Logo */}
                 <a
                   href="/dashboard"
                   style={{
@@ -248,7 +247,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                   </div>
                 </a>
 
-                {/* Right side controls */}
                 <div
                   style={{
                     display: "flex",
@@ -257,18 +255,14 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                     flexShrink: 0,
                   }}
                 >
-                  {/* NOTE: Make sure to check inside this component file to match the arrays! */}
                   <MobileMenu />
-                  
                   <div className="hidden sm:block">
                     <UserGreeting />
                   </div>
-
                   <LogoutButton />
                 </div>
               </div>
 
-              {/* Desktop Navigation */}
               <nav
                 aria-label="AskBen navigation"
                 className="hidden md:flex"
@@ -293,80 +287,82 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           </SwipeHeader>
 
           <details
-  style={{
-    position: "fixed",
-    top: 92,
-    right: 14,
-    zIndex: 9998,
-  }}
->
-  <summary
-    style={{
-      listStyle: "none",
-      cursor: "pointer",
-      padding: "10px 14px",
-      borderRadius: 999,
-      background: "rgba(5,5,8,.9)",
-      color: "#fff7ed",
-      border: "1px solid rgba(255,255,255,.2)",
-      fontWeight: 900,
-    }}
-  >
-    🏛️ Status
-  </summary>
+            style={{
+              position: "fixed",
+              top: 92,
+              right: 14,
+              zIndex: 9998,
+            }}
+          >
+            <summary
+              style={{
+                listStyle: "none",
+                cursor: "pointer",
+                padding: "10px 14px",
+                borderRadius: 999,
+                background: "rgba(5,5,8,.9)",
+                color: "#fff7ed",
+                border: "1px solid rgba(255,255,255,.2)",
+                fontWeight: 900,
+              }}
+            >
+              🏛️ Status
+            </summary>
 
-  <div
-    style={{
-      marginTop: 10,
-      width: "min(92vw, 520px)",
-      maxHeight: "70vh",
-      overflowY: "auto",
-    }}
-  >
-    <GovernorHeader />
-  </div>
-</details>
+            <div
+              style={{
+                marginTop: 10,
+                width: "min(92vw, 520px)",
+                maxHeight: "70vh",
+                overflowY: "auto",
+              }}
+            >
+              <GovernorHeader />
+            </div>
+          </details>
 
-<details
-  style={{
-    position: "fixed",
-    top: 144,
-    right: 14,
-    zIndex: 9998,
-  }}
->
-  <summary
-    style={{
-      listStyle: "none",
-      cursor: "pointer",
-      padding: "10px 14px",
-      borderRadius: 999,
-      background: "rgba(5,5,8,.9)",
-      color: "#fff7ed",
-      border: "1px solid rgba(255,255,255,.2)",
-      fontWeight: 900,
-    }}
-  >
-    🪶 Ben
-  </summary>
+          <details
+            style={{
+              position: "fixed",
+              top: 144,
+              right: 14,
+              zIndex: 9998,
+            }}
+          >
+            <summary
+              style={{
+                listStyle: "none",
+                cursor: "pointer",
+                padding: "10px 14px",
+                borderRadius: 999,
+                background: "rgba(5,5,8,.9)",
+                color: "#fff7ed",
+                border: "1px solid rgba(255,255,255,.2)",
+                fontWeight: 900,
+              }}
+            >
+              🪶 Ben
+            </summary>
 
-  <div
-    style={{
-      marginTop: 10,
-      width: "min(92vw, 620px)",
-      maxHeight: "70vh",
-      overflowY: "auto",
-    }}
-  >
-    <GlobalBenAdvisor />
-  </div>
-</details>
+            <div
+              style={{
+                marginTop: 10,
+                width: "min(92vw, 620px)",
+                maxHeight: "70vh",
+                overflowY: "auto",
+              }}
+            >
+              <GlobalBenAdvisor />
+            </div>
+          </details>
 
-          <main style={{ 
-            position: "relative", 
-            flex: "1 1 auto",
-            minHeight: "60vh"
-          }}>
+          <main
+            style={{
+              position: "relative",
+              flex: "1 1 auto",
+              minHeight: "60vh",
+            }}
+          >
             {children}
           </main>
 
@@ -374,7 +370,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <InstallBanner />
           </div>
 
-          {/* Floating Ask Ben Button */}
           <a
             href="/chat"
             aria-label="Ask Ben"
@@ -404,7 +399,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             Ask Ben 💰
           </a>
 
-          {/* Squeaky Clean Short Footer + Return of Spend Wisely */}
           <footer
             style={{
               position: "relative",
@@ -449,8 +443,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                 >
                   AskBen 🖋️
                 </span>
-                
-                {/* Spend Wisely is Back! */}
                 <span
                   style={{
                     marginLeft: 14,
@@ -459,7 +451,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                     textTransform: "uppercase",
                     color: "#fcd34d",
                     fontSize: 11,
-                    fontWeight: 600
+                    fontWeight: 600,
                   }}
                 >
                   Spend wisely.
@@ -470,13 +462,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                 © 2026 Spatialytics — MN
               </div>
 
-              <div
-                style={{
-                  display: "flex",
-                  gap: 14,
-                  fontSize: 11.5,
-                }}
-              >
+              <div style={{ display: "flex", gap: 14, fontSize: 11.5 }}>
                 {["Privacy", "Terms", "Security", "Why AskBen"].map((label) => {
                   const href =
                     label === "Privacy"
