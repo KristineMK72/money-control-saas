@@ -247,6 +247,44 @@ export function playBell() {
   osc.start(); osc.stop(c.currentTime + 0.91);
 }
 
+/** Short triumphant fanfare for bill/debt reminder pop-ups. */
+export function playFanfare() {
+  const c = ctx();
+  if (!c || !enabled) return;
+
+  // Brass-ish fanfare: rising fifths then a bright cadence
+  const notes: Array<{ freq: number; start: number; dur: number; amp: number }> = [
+    { freq: 392, start: 0.0, dur: 0.22, amp: 0.18 },   // G4
+    { freq: 523.25, start: 0.18, dur: 0.22, amp: 0.2 }, // C5
+    { freq: 659.25, start: 0.36, dur: 0.22, amp: 0.22 }, // E5
+    { freq: 783.99, start: 0.54, dur: 0.28, amp: 0.24 }, // G5
+    { freq: 1046.5, start: 0.78, dur: 0.45, amp: 0.26 }, // C6
+    { freq: 783.99, start: 0.95, dur: 0.35, amp: 0.16 }, // G5 harmony
+    { freq: 659.25, start: 0.95, dur: 0.35, amp: 0.14 }, // E5 harmony
+  ];
+
+  notes.forEach(({ freq, start, dur, amp }) => {
+    const osc = c.createOscillator();
+    const gain = c.createGain();
+    const filter = c.createBiquadFilter();
+    osc.type = "square";
+    osc.frequency.value = freq;
+    filter.type = "lowpass";
+    filter.frequency.value = 2200;
+    filter.Q.value = 0.7;
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(output(c));
+
+    const t = c.currentTime + start;
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(amp, t + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  });
+}
+
 export function playDoor() {
   const c = ctx(); if (!c || !enabled) return;
   const osc = c.createOscillator(); const gain = c.createGain();

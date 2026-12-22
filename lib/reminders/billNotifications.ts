@@ -4,6 +4,8 @@
  * Best results when AskBen is added to the home screen.
  */
 
+import { playFanfare } from "@/lib/sounds";
+
 const PREF_KEY = "askben_bill_reminders";
 const LAST_RUN_KEY = "askben_bill_reminders_last";
 const SHOWN_KEY = "askben_bill_reminders_shown";
@@ -140,6 +142,7 @@ function showOne(title: string, body: string, tag: string) {
 /**
  * Scan bills/debts and fire OS notifications for items due within `daysAhead`
  * (and overdue). At most one notification per item per day.
+ * Plays a short fanfare when at least one reminder is shown (app in foreground).
  */
 export async function checkAndNotifyDueItems(
   bills: ReminderItem[],
@@ -182,6 +185,14 @@ export async function checkAndNotifyDueItems(
     showOne(title, body, `askben-${item.id}-${days}`);
     markShown(item.id, days);
     sent += 1;
+  }
+
+  if (sent > 0) {
+    try {
+      playFanfare();
+    } catch {
+      /* ignore audio failures */
+    }
   }
 
   return sent;

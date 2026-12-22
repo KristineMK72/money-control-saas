@@ -7,6 +7,7 @@ import {
   requestNotificationPermission,
   setBillRemindersEnabled,
 } from "@/lib/reminders/billNotifications";
+import { initAudio, playFanfare } from "@/lib/sounds";
 
 function isIOSDevice() {
   if (typeof navigator === "undefined") return false;
@@ -42,6 +43,8 @@ export default function BillReminderSettings() {
   async function enableReminders() {
     setBusy(true);
     setNote("");
+    // Unlock audio so fanfare can play later (and for this success cue)
+    await initAudio();
     const result = await requestNotificationPermission();
     setPerm(result);
 
@@ -70,8 +73,9 @@ export default function BillReminderSettings() {
 
     setBillRemindersEnabled(true);
     setEnabled(true);
+    playFanfare();
     setNote(
-      "Reminders on. AskBen will pop up when a bill or debt is due within 3 days (and when overdue)."
+      "Reminders on — you’ll hear a short fanfare with the pop-up when a bill or debt is due within 3 days (or overdue)."
     );
     setBusy(false);
   }
@@ -96,8 +100,8 @@ export default function BillReminderSettings() {
         Bill & debt reminders
       </h2>
       <p className="mb-3 text-sm text-[#d6c09a]">
-        Get a phone or computer pop-up when something is due in the next 3 days
-        or overdue.
+        Get a phone or computer pop-up (with a short fanfare) when something is
+        due in the next 3 days or overdue.
       </p>
 
       {showIOSHelp && (
@@ -180,6 +184,22 @@ export default function BillReminderSettings() {
             style={{ background: "#c9a84c", color: "#1a0f0a" }}
           >
             {busy ? "Requesting permission…" : "Enable bill reminders"}
+          </button>
+        )}
+
+        {enabled && (
+          <button
+            type="button"
+            onClick={() => {
+              void initAudio().then(() => playFanfare());
+            }}
+            className="w-full rounded-xl px-5 py-2 font-cinzel text-sm font-bold text-[#c9a84c]"
+            style={{
+              background: "rgba(107,68,35,.12)",
+              border: "1px solid rgba(201,168,76,.25)",
+            }}
+          >
+            Preview fanfare
           </button>
         )}
 
