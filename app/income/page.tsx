@@ -1,1 +1,3 @@
-PLACEHOLDER2
+"use client";
+
+export { default } from "@/components/IncomePageClient";
