@@ -1,3 +1,7 @@
 "use client";
 
-export { default } from "@/components/IncomePageClient";
+import IncomePageClient from "@/components/IncomePageClient";
+
+export default function Page() {
+  return <IncomePageClient />;
+}
