@@ -1,0 +1,188 @@
+/**
+ * Browser / installed-PWA bill reminders using the Notification API.
+ * Works on phone and computer when permission is granted.
+ * Best results when AskBen is added to the home screen.
+ */
+
+const PREF_KEY = "askben_bill_reminders";
+const LAST_RUN_KEY = "askben_bill_reminders_last";
+const SHOWN_KEY = "askben_bill_reminders_shown";
+
+export type ReminderItem = {
+  id: string;
+  name: string;
+  amount?: number | string | null;
+  due_date?: string | null;
+  due_day?: number | string | null;
+  kind?: string | null;
+};
+
+export function areBillRemindersEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  const v = localStorage.getItem(PREF_KEY);
+  return v === "1";
+}
+
+export function setBillRemindersEnabled(on: boolean) {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(PREF_KEY, on ? "1" : "0");
+}
+
+export function notificationPermission(): NotificationPermission | "unsupported" {
+  if (typeof window === "undefined" || !("Notification" in window)) {
+    return "unsupported";
+  }
+  return Notification.permission;
+}
+
+export async function requestNotificationPermission(): Promise<
+  NotificationPermission | "unsupported"
+> {
+  if (typeof window === "undefined" || !("Notification" in window)) {
+    return "unsupported";
+  }
+  if (Notification.permission === "granted") return "granted";
+  if (Notification.permission === "denied") return "denied";
+  try {
+    return await Notification.requestPermission();
+  } catch {
+    return Notification.permission;
+  }
+}
+
+function resolveDueDate(item: ReminderItem): string | null {
+  if (item.due_date) return String(item.due_date).slice(0, 10);
+  const day = Number(item.due_day);
+  if (!day || day < 1 || day > 31) return null;
+
+  const today = new Date();
+  const y = today.getFullYear();
+  const m = today.getMonth();
+  const thisLast = new Date(y, m + 1, 0).getDate();
+  let due = new Date(y, m, Math.min(day, thisLast));
+  const startToday = new Date(y, m, today.getDate());
+  if (due < startToday) {
+    const nextLast = new Date(y, m + 2, 0).getDate();
+    due = new Date(y, m + 1, Math.min(day, nextLast));
+  }
+  const mm = String(due.getMonth() + 1).padStart(2, "0");
+  const dd = String(due.getDate()).padStart(2, "0");
+  return `${due.getFullYear()}-${mm}-${dd}`;
+}
+
+function daysUntilISO(iso: string): number | null {
+  const target = new Date(`${iso}T00:00:00`);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (Number.isNaN(target.getTime())) return null;
+  return Math.round((target.getTime() - today.getTime()) / 86400000);
+}
+
+function moneyLabel(amount?: number | string | null): string {
+  const n = Number(amount);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return ` · $${n.toFixed(2)}`;
+}
+
+function duePhrase(days: number): string {
+  if (days < 0) return `overdue by ${Math.abs(days)} day${Math.abs(days) === 1 ? "" : "s"}`;
+  if (days === 0) return "due today";
+  if (days === 1) return "due tomorrow";
+  return `due in ${days} days`;
+}
+
+function alreadyShownToday(id: string, days: number): boolean {
+  try {
+    const raw = localStorage.getItem(SHOWN_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    const today = new Date().toISOString().slice(0, 10);
+    return map[`${id}:${days}`] === today;
+  } catch {
+    return false;
+  }
+}
+
+function markShown(id: string, days: number) {
+  try {
+    const raw = localStorage.getItem(SHOWN_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    const today = new Date().toISOString().slice(0, 10);
+    map[`${id}:${days}`] = today;
+    const keys = Object.keys(map);
+    if (keys.length > 40) {
+      keys.slice(0, keys.length - 40).forEach((k) => delete map[k]);
+    }
+    localStorage.setItem(SHOWN_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function showOne(title: string, body: string, tag: string) {
+  try {
+    const n = new Notification(title, {
+      body,
+      tag,
+      icon: "/ben-head.png",
+      badge: "/ben-head.png",
+      requireInteraction: false,
+    });
+    n.onclick = () => {
+      window.focus();
+      window.location.href = "/bills";
+      n.close();
+    };
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Scan bills/debts and fire OS notifications for items due within `daysAhead`
+ * (and overdue). At most one notification per item per day.
+ */
+export async function checkAndNotifyDueItems(
+  bills: ReminderItem[],
+  debts: ReminderItem[],
+  daysAhead = 3
+): Promise<number> {
+  if (!areBillRemindersEnabled()) return 0;
+  if (notificationPermission() !== "granted") return 0;
+
+  try {
+    const last = Number(localStorage.getItem(LAST_RUN_KEY) || 0);
+    if (Date.now() - last < 30 * 60 * 1000) return 0;
+    localStorage.setItem(LAST_RUN_KEY, String(Date.now()));
+  } catch {
+    /* continue */
+  }
+
+  let sent = 0;
+  const items: Array<ReminderItem & { label: string }> = [
+    ...bills.map((b) => ({ ...b, label: "Bill" })),
+    ...debts.map((d) => ({ ...d, label: "Debt" })),
+  ];
+
+  for (const item of items) {
+    const due = resolveDueDate(item);
+    if (!due) continue;
+    const days = daysUntilISO(due);
+    if (days === null) continue;
+    if (days > daysAhead) continue;
+    if (alreadyShownToday(item.id, days)) continue;
+
+    const title =
+      days < 0
+        ? `AskBen: ${item.label} overdue`
+        : days === 0
+          ? `AskBen: ${item.label} due today`
+          : `AskBen: ${item.label} coming up`;
+
+    const body = `${item.name}${moneyLabel(item.amount)} — ${duePhrase(days)}`;
+    showOne(title, body, `askben-${item.id}-${days}`);
+    markShown(item.id, days);
+    sent += 1;
+  }
+
+  return sent;
+}
