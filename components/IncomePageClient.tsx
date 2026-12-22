@@ -43,6 +43,7 @@ export default function IncomePageClient() {
   const [saving, setSaving] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
+  const [messageIsError, setMessageIsError] = useState(false);
   const [entries, setEntries] = useState<IncomeEntry[]>([]);
   const [drawer, setDrawer] = useState<Drawer>("scan");
 
@@ -62,13 +63,17 @@ export default function IncomePageClient() {
   >([]);
 
   useEffect(() => {
-    void loadData();
+    void loadData({ quiet: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function loadData() {
-    setLoading(true);
-    setMessage("");
+  async function loadData(opts?: { quiet?: boolean }) {
+    const quiet = opts?.quiet === true;
+    if (!quiet) {
+      setLoading(true);
+      setMessage("");
+      setMessageIsError(false);
+    }
 
     const {
       data: { user },
@@ -83,23 +88,28 @@ export default function IncomePageClient() {
 
     const { data, error } = await supabase
       .from("income_entries")
-      .select("*")
+      .select("id, user_id, source_name, amount, date_iso, note, created_at")
       .eq("user_id", user.id)
       .order("created_at", { ascending: false });
 
-    if (error) setMessage(error.message);
+    if (error && !quiet) {
+      setMessageIsError(true);
+      setMessage(error.message);
+    }
     setEntries((data || []) as IncomeEntry[]);
     setLoading(false);
   }
 
-  function showMsg(text: string) {
+  function showMsg(text: string, isError = false) {
+    setMessageIsError(isError);
     setMessage(text);
-    setTimeout(() => setMessage(""), 6000);
+    // Keep errors on screen longer
+    window.setTimeout(() => setMessage(""), isError ? 20000 : 8000);
   }
 
   async function handleScanIncome() {
     if (!imageFile) {
-      showMsg("Choose an income screenshot or deposit proof first.");
+      showMsg("Choose an income screenshot or deposit proof first.", true);
       return;
     }
 
@@ -110,7 +120,7 @@ export default function IncomePageClient() {
     setScanning(false);
 
     if (result.error || result.rows.length === 0) {
-      showMsg(result.error || "No clear income lines found.");
+      showMsg(result.error || "No clear income lines found.", true);
       setDrawer("record");
       return;
     }
@@ -125,69 +135,153 @@ export default function IncomePageClient() {
   }
 
   async function importScannedIncome() {
-    if (!userId) {
-      showMsg("Not signed in.");
+    setSaving(true);
+
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      setSaving(false);
+      showMsg("Not signed in. Refresh and sign in again.", true);
       return;
     }
 
-    const payload = buildIncomeInsertPayload(userId, scanRows);
+    setUserId(user.id);
+
+    // If nothing selected but there is exactly one positive row, select it
+    let rows = scanRows;
+    const selected = rows.filter((r) => r.selected && clampMoney(r.amount) > 0);
+    if (selected.length === 0) {
+      const positive = rows.filter((r) => clampMoney(r.amount) > 0);
+      if (positive.length === 1) {
+        rows = rows.map((r) =>
+          clampMoney(r.amount) > 0 ? { ...r, selected: true } : r
+        );
+        setScanRows(rows);
+      }
+    }
+
+    const payload = buildIncomeInsertPayload(user.id, rows);
 
     if (payload.length === 0) {
-      showMsg("Select at least one income line with a valid amount.");
+      setSaving(false);
+      showMsg(
+        "Nothing to save. Check at least one line and make sure the amount is greater than 0.",
+        true
+      );
       return;
     }
 
-    setSaving(true);
-    const { error } = await supabase.from("income_entries").insert(payload);
-    setSaving(false);
+    // Try simple insert first (no allocations — works even if that column is missing)
+    let { error } = await supabase.from("income_entries").insert(payload);
 
+    // Some DBs require allocations jsonb — retry with it if needed
+    if (error && /allocations/i.test(error.message || "")) {
+      const withAlloc = payload.map((row) => ({ ...row, allocations: {} }));
+      ({ error } = await supabase.from("income_entries").insert(withAlloc));
+    }
+
+    // Last resort: insert one row at a time to surface the bad row
     if (error) {
-      playError();
-      showMsg(error.message || "Could not save scanned income.");
+      const failures: string[] = [];
+      let saved = 0;
+      for (const row of payload) {
+        const attempt = await supabase.from("income_entries").insert(row);
+        if (attempt.error) {
+          const retry = await supabase
+            .from("income_entries")
+            .insert({ ...row, allocations: {} });
+          if (retry.error) {
+            failures.push(
+              `${row.source_name} $${row.amount}: ${retry.error.message}`
+            );
+          } else {
+            saved += 1;
+          }
+        } else {
+          saved += 1;
+        }
+      }
+
+      setSaving(false);
+
+      if (saved === 0) {
+        playError();
+        showMsg(
+          failures[0] || error.message || "Could not save income.",
+          true
+        );
+        return;
+      }
+
+      playCoins();
+      setScanRows([]);
+      setImageFile(null);
+      showMsg(
+        saved < payload.length
+          ? `Saved ${saved} of ${payload.length}. ${failures[0] || ""}`
+          : `${saved} income line${saved === 1 ? "" : "s"} saved.`
+      );
+      await loadData({ quiet: true });
       return;
     }
 
+    setSaving(false);
     playCoins();
     setScanRows([]);
     setImageFile(null);
     showMsg(
       `${payload.length} income line${payload.length === 1 ? "" : "s"} saved to the ledger.`
     );
-    await loadData();
+    await loadData({ quiet: true });
   }
 
   async function handleAddIncome() {
     const amt = clampMoney(amount);
     if (amt <= 0) {
       playError();
-      showMsg("Enter a valid income amount.");
+      showMsg("Enter a valid income amount.", true);
       return;
     }
     if (!source.trim()) {
       playError();
-      showMsg("Enter who paid you or the income source.");
-      return;
-    }
-    if (!userId) {
-      playError();
-      showMsg("Not signed in.");
+      showMsg("Enter who paid you or the income source.", true);
       return;
     }
 
     setSaving(true);
-    const { error } = await supabase.from("income_entries").insert({
-      user_id: userId,
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      setSaving(false);
+      playError();
+      showMsg("Not signed in.", true);
+      return;
+    }
+
+    const row = {
+      user_id: user.id,
       source_name: source.trim(),
       amount: amt,
       date_iso: date || todayLocalISO(),
-      note: null,
-      allocations: {},
-    });
+      note: null as string | null,
+    };
+
+    let { error } = await supabase.from("income_entries").insert(row);
+    if (error && /allocations/i.test(error.message || "")) {
+      ({ error } = await supabase
+        .from("income_entries")
+        .insert({ ...row, allocations: {} }));
+    }
+
     setSaving(false);
 
     if (error) {
       playError();
-      showMsg(error.message);
+      showMsg(error.message, true);
       return;
     }
 
@@ -195,7 +289,7 @@ export default function IncomePageClient() {
     setAmount("");
     setSource("");
     showMsg("Income recorded in Franklin's ledger.");
-    await loadData();
+    await loadData({ quiet: true });
   }
 
   const thisMonth = monthPrefix(currentMonthStartISO());
@@ -246,10 +340,18 @@ export default function IncomePageClient() {
 
           {message && (
             <div
-              className="mb-4 rounded-xl px-4 py-3 text-center text-sm text-[#c9a84c]"
-              style={{ background: "rgba(201,168,76,.12)", border: "1px solid rgba(201,168,76,.35)" }}
+              className="mb-4 rounded-xl px-4 py-3 text-center text-sm"
+              style={{
+                background: messageIsError
+                  ? "rgba(248,113,113,.12)"
+                  : "rgba(201,168,76,.12)",
+                border: messageIsError
+                  ? "1px solid rgba(248,113,113,.45)"
+                  : "1px solid rgba(201,168,76,.35)",
+                color: messageIsError ? "#fca5a5" : "#c9a84c",
+              }}
             >
-              ✦ {message}
+              {messageIsError ? "⚠ " : "✦ "}{message}
             </div>
           )}
 
@@ -282,7 +384,7 @@ export default function IncomePageClient() {
             <div className="space-y-4">
               <PaperScrollScanner
                 title="Scan Income Proof"
-                description="ADP paystubs prefer net / take-home pay over gross. Deposit screenshots can import multiple lines."
+                description="ADP: prefer net / take-home. Check the box, confirm the amount, then Save Selected Income."
                 file={imageFile}
                 busy={scanning}
                 onFileChange={setImageFile}
@@ -292,7 +394,7 @@ export default function IncomePageClient() {
               {scanRows.length > 0 && (
                 <div className="grid gap-2">
                   <p className="text-xs text-[#d6c09a]">
-                    For ADP: use the net / take-home line. Gross is left unchecked when both appear. Edit amounts before saving.
+                    Checked lines are saved. Gross stays unchecked. You can edit the amount before saving.
                   </p>
                   {scanRows.map((row, index) => (
                     <div
@@ -433,7 +535,7 @@ export default function IncomePageClient() {
           </div>
 
           <div className="mt-6">
-            <BenBubble message="For ADP, Ben looks for Net Pay / take-home first—not gross. Check the amount before you save." />
+            <BenBubble message="Check the box on take-home pay, confirm the amount, then tap Save Selected Income. Red messages stay up so you can read the error." />
           </div>
         </div>
       </section>

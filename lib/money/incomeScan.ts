@@ -9,7 +9,6 @@ export type ScanIncomeRow = {
   selected: boolean;
 };
 
-/** Extract all $ amounts from a line (handles Current | YTD columns). */
 function amountsOnLine(line: string): number[] {
   const out: number[] = [];
   const re = /\$?\s*(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})/g;
@@ -21,10 +20,6 @@ function amountsOnLine(line: string): number[] {
   return out;
 }
 
-/**
- * ADP often prints:  Label .... Current .... YTD
- * Prefer the first (Current) amount when two are present.
- */
 function pickCurrentAmount(amounts: number[]): number | null {
   if (amounts.length === 0) return null;
   return amounts[0];
@@ -38,13 +33,10 @@ function findLabeledAmount(
     const line = lines[i];
     if (!labelTest(line)) continue;
 
-    // Prefer amount(s) on the same line (rightmost group is often YTD — take first/Current)
     const same = amountsOnLine(line);
     if (same.length > 0) return pickCurrentAmount(same);
 
-    // Amount on following lines (label alone, then numbers)
     for (let j = i + 1; j <= Math.min(i + 3, lines.length - 1); j++) {
-      // Stop if we hit another major label
       if (
         /gross\s*pay|net\s*pay|take[\s-]*home|federal|fica|medicare|deduction/i.test(
           lines[j]
@@ -62,8 +54,7 @@ function findLabeledAmount(
 
 function isNetLabel(line: string): boolean {
   const l = line.toLowerCase();
-  // Avoid matching "net" inside unrelated words; require pay-context
-  if (/ytd\s*net/.test(l)) return false; // YTD net can still be OK but prefer current
+  if (/ytd\s*net/.test(l)) return false;
   return (
     /net\s*pay/.test(l) ||
     /take[\s-]*home/.test(l) ||
@@ -119,9 +110,7 @@ function pickPaystubRows(
   let net = findLabeledAmount(lines, isNetLabel);
   let gross = findLabeledAmount(lines, isGrossLabel);
 
-  // Sanity: take-home must be less than gross when both exist
   if (net != null && gross != null && net >= gross) {
-    // Likely grabbed gross or YTD by mistake — try alternate amounts on net lines
     net = null;
     for (let i = 0; i < lines.length; i++) {
       if (!isNetLabel(lines[i])) continue;
@@ -129,7 +118,6 @@ function pickPaystubRows(
         ...amountsOnLine(lines[i]),
         ...(i + 1 < lines.length ? amountsOnLine(lines[i + 1]) : []),
       ];
-      // Prefer the smallest positive amount under gross (current net, not YTD)
       const underGross = all.filter((a) => a > 0 && a < gross!);
       if (underGross.length > 0) {
         net = Math.min(...underGross);
@@ -138,7 +126,6 @@ function pickPaystubRows(
     }
   }
 
-  // If still no net, search whole text for "Net Pay" patterns with amount after
   if (net == null) {
     const m = text.match(
       /net\s*pay[^\d$]{0,40}\$?\s*(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})/i
@@ -162,7 +149,6 @@ function pickPaystubRows(
   }
 
   if (gross != null && gross > 0) {
-    // Always show gross unchecked so user can compare
     const already =
       net != null && Math.abs(clampMoney(gross) - clampMoney(net)) < 0.01;
     if (!already) {
@@ -186,7 +172,6 @@ export async function scanIncomeFromFile(
     const { text } = await ocrImageFile(imageFile);
     const date = fallbackDate || todayLocalISO();
 
-    // Paystub / ADP: resolve net vs gross carefully
     const paystubRows = pickPaystubRows(text, date);
     if (paystubRows && paystubRows.some((r) => r.amount > 0)) {
       const netRow = paystubRows.find((r) => r.selected);
@@ -205,7 +190,6 @@ export async function scanIncomeFromFile(
       return { rows: paystubRows, ocrHint: hint };
     }
 
-    // Generic multi-line deposits / earnings
     const parsed = parseTransactionsScreenshot(text);
     const incomeKeywords =
       /doordash|dasher|uber|lyft|instacart|spark|favor|grubhub|payroll|direct deposit|deposit|payout|earnings|tips?|wages|salary|refund|venmo|cash app|zelle|stripe|paypal|adp|net pay|take[\s-]*home/i;
@@ -277,16 +261,19 @@ export function buildIncomeInsertPayload(
 ) {
   return rows
     .filter((row) => row.selected)
-    .map((row) => ({
-      user_id: userId,
-      source_name: (row.source_name || "Income").trim() || "Income",
-      amount: Math.abs(clampMoney(row.amount)),
-      date_iso:
-        row.date_iso && /^\d{4}-\d{2}-\d{2}$/.test(row.date_iso)
-          ? row.date_iso
-          : todayLocalISO(),
-      note: "Imported from scanner",
-      allocations: {},
-    }))
+    .map((row) => {
+      const amount = Math.abs(clampMoney(row.amount));
+      const date_iso =
+        row.date_iso && /^\d{4}-\d{2}-\d{2}$/.test(String(row.date_iso).slice(0, 10))
+          ? String(row.date_iso).slice(0, 10)
+          : todayLocalISO();
+      return {
+        user_id: userId,
+        source_name: (row.source_name || "Income").trim() || "Income",
+        amount,
+        date_iso,
+        note: "Imported from scanner",
+      };
+    })
     .filter((row) => row.amount > 0);
 }
