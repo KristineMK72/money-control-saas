@@ -8,6 +8,20 @@ import {
   setBillRemindersEnabled,
 } from "@/lib/reminders/billNotifications";
 
+function isIOSDevice() {
+  if (typeof navigator === "undefined") return false;
+  return /iphone|ipad|ipod/i.test(navigator.userAgent);
+}
+
+function isStandalonePWA() {
+  if (typeof window === "undefined") return false;
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  return (
+    nav.standalone === true ||
+    window.matchMedia("(display-mode: standalone)").matches
+  );
+}
+
 export default function BillReminderSettings() {
   const [enabled, setEnabled] = useState(false);
   const [perm, setPerm] = useState<
@@ -15,10 +29,14 @@ export default function BillReminderSettings() {
   >("unknown");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [ios, setIos] = useState(false);
+  const [standalone, setStandalone] = useState(false);
 
   useEffect(() => {
     setEnabled(areBillRemindersEnabled());
     setPerm(notificationPermission());
+    setIos(isIOSDevice());
+    setStandalone(isStandalonePWA());
   }, []);
 
   async function enableReminders() {
@@ -28,7 +46,17 @@ export default function BillReminderSettings() {
     setPerm(result);
 
     if (result === "unsupported") {
-      setNote("This browser does not support notification pop-ups.");
+      if (ios && !standalone) {
+        setNote(
+          "On iPhone, open Share → Add to Home Screen, then open AskBen from that icon and try again."
+        );
+      } else if (ios) {
+        setNote(
+          "Still blocked. Needs iOS 16.4+, and Notifications must be allowed for AskBen in Settings → Notifications."
+        );
+      } else {
+        setNote("This browser does not support notification pop-ups.");
+      }
       setBusy(false);
       return;
     }
@@ -54,6 +82,8 @@ export default function BillReminderSettings() {
     setNote("Bill reminders turned off.");
   }
 
+  const showIOSHelp = ios && (perm === "unsupported" || !standalone);
+
   return (
     <div
       className="rounded-2xl p-4"
@@ -67,8 +97,32 @@ export default function BillReminderSettings() {
       </h2>
       <p className="mb-3 text-sm text-[#d6c09a]">
         Get a phone or computer pop-up when something is due in the next 3 days
-        or overdue. Works best if you add AskBen to your home screen.
+        or overdue.
       </p>
+
+      {showIOSHelp && (
+        <div
+          className="mb-3 rounded-xl px-3 py-3 text-sm text-[#f5e6c8]"
+          style={{
+            background: "rgba(201,168,76,.1)",
+            border: "1px solid rgba(201,168,76,.28)",
+          }}
+        >
+          <p className="font-cinzel text-xs font-bold uppercase tracking-widest text-[#c9a84c]">
+            iPhone setup
+          </p>
+          <ol className="mt-2 list-decimal space-y-1 pl-4 text-[#d6c09a]">
+            <li>Tap the Share button in Safari</li>
+            <li>Choose Add to Home Screen</li>
+            <li>Open AskBen from the new home screen icon</li>
+            <li>Come back here and tap Enable</li>
+          </ol>
+          <p className="mt-2 text-xs text-[#9a7d5a]">
+            Safari in the browser bar cannot show these pop-ups. The home-screen
+            app can (iOS 16.4+).
+          </p>
+        </div>
+      )}
 
       <div className="space-y-3">
         <div
@@ -97,8 +151,12 @@ export default function BillReminderSettings() {
           {perm === "unknown"
             ? "…"
             : perm === "unsupported"
-              ? "not supported"
+              ? ios
+                ? "needs home screen app"
+                : "not supported"
               : perm}
+          {ios && !standalone ? " · opened in Safari" : ""}
+          {ios && standalone ? " · home screen app" : ""}
         </p>
 
         {enabled ? (
