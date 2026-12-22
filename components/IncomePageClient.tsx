@@ -59,6 +59,7 @@ export default function IncomePageClient() {
       amount: number;
       date_iso: string;
       selected: boolean;
+      hours?: number | null;
     }[]
   >([]);
 
@@ -103,7 +104,6 @@ export default function IncomePageClient() {
   function showMsg(text: string, isError = false) {
     setMessageIsError(isError);
     setMessage(text);
-    // Keep errors on screen longer
     window.setTimeout(() => setMessage(""), isError ? 20000 : 8000);
   }
 
@@ -149,7 +149,6 @@ export default function IncomePageClient() {
 
     setUserId(user.id);
 
-    // If nothing selected but there is exactly one positive row, select it
     let rows = scanRows;
     const selected = rows.filter((r) => r.selected && clampMoney(r.amount) > 0);
     if (selected.length === 0) {
@@ -173,16 +172,13 @@ export default function IncomePageClient() {
       return;
     }
 
-    // Try simple insert first (no allocations — works even if that column is missing)
     let { error } = await supabase.from("income_entries").insert(payload);
 
-    // Some DBs require allocations jsonb — retry with it if needed
     if (error && /allocations/i.test(error.message || "")) {
       const withAlloc = payload.map((row) => ({ ...row, allocations: {} }));
       ({ error } = await supabase.from("income_entries").insert(withAlloc));
     }
 
-    // Last resort: insert one row at a time to surface the bad row
     if (error) {
       const failures: string[] = [];
       let saved = 0;
@@ -384,7 +380,7 @@ export default function IncomePageClient() {
             <div className="space-y-4">
               <PaperScrollScanner
                 title="Scan Income Proof"
-                description="ADP: prefer net / take-home. Check the box, confirm the amount, then Save Selected Income."
+                description="ADP Statements list: imports each paycheck take-home + hours. Uncheck any you skip, then Save."
                 file={imageFile}
                 busy={scanning}
                 onFileChange={setImageFile}
@@ -394,7 +390,7 @@ export default function IncomePageClient() {
               {scanRows.length > 0 && (
                 <div className="grid gap-2">
                   <p className="text-xs text-[#d6c09a]">
-                    Checked lines are saved. Gross stays unchecked. You can edit the amount before saving.
+                    Take-home is the amount saved. Hours go in the note. Gross is not imported from the list view.
                   </p>
                   {scanRows.map((row, index) => (
                     <div
@@ -429,7 +425,7 @@ export default function IncomePageClient() {
                           className="flex-1 rounded-lg bg-[#f5e6c8] px-2 py-1 text-sm text-[#2d1810]"
                         />
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-3 gap-2">
                         <input
                           type="number"
                           step="0.01"
@@ -445,6 +441,30 @@ export default function IncomePageClient() {
                             )
                           }
                           className="rounded-lg bg-[#f5e6c8] px-2 py-1 text-sm text-[#2d1810]"
+                          placeholder="Take-home $"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={row.hours ?? ""}
+                          onChange={(e) =>
+                            setScanRows((prev) =>
+                              prev.map((item, i) =>
+                                i === index
+                                  ? {
+                                      ...item,
+                                      hours:
+                                        e.target.value === ""
+                                          ? null
+                                          : Number(e.target.value) || 0,
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          className="rounded-lg bg-[#f5e6c8] px-2 py-1 text-sm text-[#2d1810]"
+                          placeholder="Hours"
                         />
                         <input
                           type="date"
@@ -523,7 +543,10 @@ export default function IncomePageClient() {
                 >
                   <div>
                     <p className="font-bold">{entry.source_name}</p>
-                    <p className="text-xs text-[#9a7d5a]">{entryDate(entry)}</p>
+                    <p className="text-xs text-[#9a7d5a]">
+                      {entryDate(entry)}
+                      {entry.note ? ` · ${entry.note}` : ""}
+                    </p>
                   </div>
                   <strong className="text-[#4ade80]">{money(entry.amount)}</strong>
                 </div>
@@ -535,7 +558,7 @@ export default function IncomePageClient() {
           </div>
 
           <div className="mt-6">
-            <BenBubble message="Check the box on take-home pay, confirm the amount, then tap Save Selected Income. Red messages stay up so you can read the error." />
+            <BenBubble message="ADP Statements list: each row is take-home pay for that date. Hours are saved in the note. Uncheck paychecks you do not want, then Save Selected Income." />
           </div>
         </div>
       </section>
