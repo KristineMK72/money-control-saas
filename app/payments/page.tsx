@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import DebtZeroCeremony from "@/components/DebtZeroCeremony";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -18,8 +18,25 @@ type PaymentRow = {
   debt_id: string | null;
   bill_id: string | null;
 };
-type DebtRow = { id: string; name: string; balance: number | string | null };
-type BillRow = { id: string; name: string };
+type DebtRow = {
+  id: string;
+  name: string;
+  balance: number | string | null;
+};
+type BillRow = {
+  id: string;
+  name: string;
+  target?: number | string | null;
+  due_date?: string | null;
+};
+
+type SpinItem = {
+  id: string;
+  kind: "debt" | "bill";
+  name: string;
+  subtitle: string;
+  suggestAmount: number;
+};
 
 export default function PaymentsPage() {
   const router = useRouter();
@@ -40,13 +57,93 @@ export default function PaymentsPage() {
   const [payType, setPayType] = useState<"debt" | "bill">("debt");
   const [debtId, setDebtId] = useState("");
   const [billId, setBillId] = useState("");
-  const [ceremony, setCeremony] = useState<{ debtName: string; amountPaid: number } | null>(null);
+  const [ceremony, setCeremony] = useState<{
+    debtName: string;
+    amountPaid: number;
+  } | null>(null);
+  const [spinning, setSpinning] = useState(false);
+  const [spinHighlight, setSpinHighlight] = useState(0);
+  const spinTimer = useRef<number | null>(null);
+
+  const spinItems: SpinItem[] = useMemo(() => {
+    if (payType === "debt") {
+      return debts.map((d) => ({
+        id: d.id,
+        kind: "debt" as const,
+        name: d.name,
+        subtitle: `Balance ${money(d.balance)}`,
+        suggestAmount: clampMoney(d.balance),
+      }));
+    }
+    return bills.map((b) => ({
+      id: b.id,
+      kind: "bill" as const,
+      name: b.name,
+      subtitle: b.due_date
+        ? `Due ${b.due_date}${b.target != null ? ` · ${money(b.target)}` : ""}`
+        : b.target != null
+          ? money(b.target)
+          : "Bill",
+      suggestAmount: clampMoney(b.target),
+    }));
+  }, [payType, debts, bills]);
+
+  const selectedId = payType === "debt" ? debtId : billId;
 
   function notify(msg: string, ok = true) {
     setMessage(msg);
     setMsgOk(ok);
     window.setTimeout(() => setMessage(""), 6000);
   }
+
+  function applyTarget(item: SpinItem, fillAmount = true) {
+    setMerchant(item.name);
+    if (item.kind === "debt") {
+      setPayType("debt");
+      setDebtId(item.id);
+      setBillId("");
+    } else {
+      setPayType("bill");
+      setBillId(item.id);
+      setDebtId("");
+    }
+    if (fillAmount && item.suggestAmount > 0) {
+      setAmount(String(item.suggestAmount));
+    }
+  }
+
+  function spinToTarget() {
+    if (spinItems.length === 0 || spinning) return;
+
+    setSpinning(true);
+    const totalSteps = 18 + Math.floor(Math.random() * 10);
+    const finalIndex = Math.floor(Math.random() * spinItems.length);
+    let step = 0;
+
+    if (spinTimer.current) window.clearInterval(spinTimer.current);
+
+    spinTimer.current = window.setInterval(() => {
+      step += 1;
+      setSpinHighlight((step - 1) % spinItems.length);
+
+      // Slow near the end
+      if (step >= totalSteps) {
+        if (spinTimer.current) window.clearInterval(spinTimer.current);
+        spinTimer.current = null;
+        setSpinHighlight(finalIndex);
+        const landed = spinItems[finalIndex];
+        applyTarget(landed, true);
+        setSpinning(false);
+        notify(`Landed on ${landed.name} — amount filled; edit if needed.`);
+      }
+    }, step < totalSteps - 6 ? 70 : 140);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (spinTimer.current) window.clearInterval(spinTimer.current);
+    };
+  }, []);
 
   async function reload(uid: string) {
     const [p, d, b] = await Promise.all([
@@ -56,12 +153,20 @@ export default function PaymentsPage() {
         .eq("user_id", uid)
         .order("date_iso", { ascending: false })
         .limit(40),
-      supabase.from("debts").select("id, name, balance").eq("user_id", uid).order("name"),
-      supabase.from("bills").select("id, name").eq("user_id", uid).order("name"),
+      supabase
+        .from("debts")
+        .select("id, name, balance")
+        .eq("user_id", uid)
+        .order("name"),
+      supabase
+        .from("bills")
+        .select("id, name, target, due_date")
+        .eq("user_id", uid)
+        .order("name"),
     ]);
     if (p.data) setPayments(p.data);
     if (d.data) setDebts(d.data);
-    if (b.data) setBills(b.data);
+    if (b.data) setBills(b.data as BillRow[]);
   }
 
   useEffect(() => {
@@ -108,17 +213,17 @@ export default function PaymentsPage() {
     const amt = clampMoney(amount);
     if (!merchant.trim() || amt <= 0) {
       playError();
-      notify("Enter a payment name and amount.", false);
+      notify("Pick a bill/debt (or type a name) and enter an amount.", false);
       return;
     }
     if (payType === "debt" && !debtId) {
       playError();
-      notify("Select a debt.", false);
+      notify("Select a debt from the wheel or list.", false);
       return;
     }
     if (payType === "bill" && !billId) {
       playError();
-      notify("Select a bill.", false);
+      notify("Select a bill from the wheel or list.", false);
       return;
     }
 
@@ -129,7 +234,10 @@ export default function PaymentsPage() {
       if (target) {
         const remaining = clampMoney(target.balance) - amt;
         if (remaining <= 0) {
-          triggeredDebt = { name: target.name, balance: clampMoney(target.balance) };
+          triggeredDebt = {
+            name: target.name,
+            balance: clampMoney(target.balance),
+          };
         }
       }
     }
@@ -166,7 +274,6 @@ export default function PaymentsPage() {
     if (triggeredDebt) {
       setCeremony({ debtName: triggeredDebt.name, amountPaid: amt });
       if (xpResult.error) {
-        // still show XP issue after ceremony closes via toast
         notify(`Debt cleared · XP issue: ${xpResult.error}`, false);
       }
     } else {
@@ -232,7 +339,7 @@ export default function PaymentsPage() {
         </button>
         <h1 className="font-cinzel text-4xl font-bold mb-2">Payment Hall</h1>
         <p className="mb-6 text-[#d6c09a]">
-          Record payments, earn XP, and remove mistakes from the ledger.
+          Spin to a bill or debt, confirm the amount, and record the payment.
         </p>
 
         {message && (
@@ -258,6 +365,7 @@ export default function PaymentsPage() {
           }}
         >
           <h2 className="font-cinzel text-xl font-bold mb-4">Record Payment</h2>
+
           <div className="grid grid-cols-2 gap-3 mb-4">
             {(["debt", "bill"] as const).map((t) => (
               <button
@@ -267,6 +375,9 @@ export default function PaymentsPage() {
                   setPayType(t);
                   setDebtId("");
                   setBillId("");
+                  setMerchant("");
+                  setAmount("");
+                  setSpinHighlight(0);
                 }}
                 className="rounded-2xl py-3 text-sm font-bold"
                 style={{
@@ -283,6 +394,81 @@ export default function PaymentsPage() {
               </button>
             ))}
           </div>
+
+          {/* Spin / pick target */}
+          <div
+            className="mb-5 rounded-2xl p-4"
+            style={{
+              border: "1px solid rgba(201,168,76,0.28)",
+              background: "rgba(0,0,0,0.35)",
+            }}
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <p
+                className="text-xs uppercase tracking-widest"
+                style={{ color: "#c9a84c" }}
+              >
+                {payType === "debt" ? "Spin a debt" : "Spin a bill"}
+              </p>
+              <button
+                type="button"
+                disabled={spinning || spinItems.length === 0}
+                onClick={spinToTarget}
+                className="rounded-xl px-4 py-2 text-sm font-bold disabled:opacity-40"
+                style={{
+                  background: "linear-gradient(180deg,#c9a84c,#a8842e)",
+                  color: "#1a0f0a",
+                }}
+              >
+                {spinning ? "Spinning…" : "🎡 Spin"}
+              </button>
+            </div>
+
+            {spinItems.length === 0 ? (
+              <p className="text-sm text-[#a08050]">
+                No {payType === "debt" ? "debts" : "bills"} yet. Add some on the
+                Bills / Debt pages first.
+              </p>
+            ) : (
+              <ul className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                {spinItems.map((item, index) => {
+                  const isSelected = selectedId === item.id;
+                  const isFlash = spinning && spinHighlight === index;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        disabled={spinning}
+                        onClick={() => applyTarget(item, true)}
+                        className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left transition disabled:opacity-70"
+                        style={{
+                          border: isSelected
+                            ? "1px solid rgba(74,222,128,0.55)"
+                            : isFlash
+                              ? "1px solid rgba(201,168,76,0.85)"
+                              : "1px solid rgba(201,168,76,0.15)",
+                          background: isSelected
+                            ? "rgba(22,163,74,0.18)"
+                            : isFlash
+                              ? "rgba(201,168,76,0.22)"
+                              : "rgba(255,255,255,0.03)",
+                        }}
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-bold">{item.name}</p>
+                          <p className="text-xs text-[#b99b60]">{item.subtitle}</p>
+                        </div>
+                        <span className="shrink-0 text-xs font-bold text-[#c9a84c]">
+                          {isSelected ? "✓ Selected" : "Tap"}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-2">
             <label
               className="block text-xs uppercase tracking-widest"
@@ -300,16 +486,16 @@ export default function PaymentsPage() {
               className="block text-xs uppercase tracking-widest"
               style={{ color: "#c9a84c" }}
             >
-              Name
+              Name (auto-filled)
               <input
                 value={merchant}
                 onChange={(e) => setMerchant(e.target.value)}
-                placeholder="Car payment, rent…"
+                placeholder="Spin or tap a target above"
                 className="mt-1 w-full rounded-xl px-3 py-2 text-[#24130a]"
               />
             </label>
             <label
-              className="block text-xs uppercase tracking-widest"
+              className="block text-xs uppercase tracking-widest sm:col-span-2"
               style={{ color: "#c9a84c" }}
             >
               Amount
@@ -321,34 +507,6 @@ export default function PaymentsPage() {
                 placeholder="0.00"
                 className="mt-1 w-full rounded-xl px-3 py-2 text-[#24130a]"
               />
-            </label>
-            <label
-              className="block text-xs uppercase tracking-widest"
-              style={{ color: "#c9a84c" }}
-            >
-              {payType === "debt" ? "Debt" : "Bill"}
-              <select
-                value={payType === "debt" ? debtId : billId}
-                onChange={(e) =>
-                  payType === "debt"
-                    ? setDebtId(e.target.value)
-                    : setBillId(e.target.value)
-                }
-                className="mt-1 w-full rounded-xl px-3 py-2 text-[#24130a]"
-              >
-                <option value="">Choose…</option>
-                {payType === "debt"
-                  ? debts.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
-                      </option>
-                    ))
-                  : bills.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-              </select>
             </label>
           </div>
           <label
