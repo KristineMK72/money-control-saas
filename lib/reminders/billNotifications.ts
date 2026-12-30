@@ -2,6 +2,11 @@
  * Browser / installed-PWA bill reminders using the Notification API.
  * Works on phone and computer when permission is granted.
  * Best results when AskBen is added to the home screen.
+ *
+ * Important limits:
+ * - Pop-ups fire when the app is open (or brought to the foreground).
+ * - iPhone: must open from the Home Screen icon (not Safari tab), iOS 16.4+.
+ * - True background push would need a server + Web Push subscription.
  */
 
 import { playFanfare } from "@/lib/sounds";
@@ -28,6 +33,14 @@ export function areBillRemindersEnabled(): boolean {
 export function setBillRemindersEnabled(on: boolean) {
   if (typeof window === "undefined") return;
   localStorage.setItem(PREF_KEY, on ? "1" : "0");
+  if (on) {
+    // Allow a check immediately after turning back on
+    try {
+      localStorage.removeItem(LAST_RUN_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 export function notificationPermission(): NotificationPermission | "unsupported" {
@@ -87,7 +100,8 @@ function moneyLabel(amount?: number | string | null): string {
 }
 
 function duePhrase(days: number): string {
-  if (days < 0) return `overdue by ${Math.abs(days)} day${Math.abs(days) === 1 ? "" : "s"}`;
+  if (days < 0)
+    return `overdue by ${Math.abs(days)} day${Math.abs(days) === 1 ? "" : "s"}`;
   if (days === 0) return "due today";
   if (days === 1) return "due tomorrow";
   return `due in ${days} days`;
@@ -139,6 +153,22 @@ function showOne(title: string, body: string, tag: string) {
   }
 }
 
+/** Immediate test pop-up (ignores due dates / throttle). */
+export function sendTestBillNotification(): boolean {
+  if (notificationPermission() !== "granted") return false;
+  showOne(
+    "AskBen: test reminder",
+    "Pop-ups are working. You'll get these when a bill or debt is due within 3 days (while the app is open).",
+    `askben-test-${Date.now()}`
+  );
+  try {
+    playFanfare();
+  } catch {
+    /* ignore */
+  }
+  return true;
+}
+
 /**
  * Scan bills/debts and fire OS notifications for items due within `daysAhead`
  * (and overdue). At most one notification per item per day.
@@ -147,17 +177,27 @@ function showOne(title: string, body: string, tag: string) {
 export async function checkAndNotifyDueItems(
   bills: ReminderItem[],
   debts: ReminderItem[],
-  daysAhead = 3
+  daysAhead = 3,
+  opts?: { force?: boolean }
 ): Promise<number> {
   if (!areBillRemindersEnabled()) return 0;
   if (notificationPermission() !== "granted") return 0;
 
-  try {
-    const last = Number(localStorage.getItem(LAST_RUN_KEY) || 0);
-    if (Date.now() - last < 30 * 60 * 1000) return 0;
-    localStorage.setItem(LAST_RUN_KEY, String(Date.now()));
-  } catch {
-    /* continue */
+  if (!opts?.force) {
+    try {
+      const last = Number(localStorage.getItem(LAST_RUN_KEY) || 0);
+      // 5 minutes (was 30) — still avoids spam when switching tabs
+      if (Date.now() - last < 5 * 60 * 1000) return 0;
+      localStorage.setItem(LAST_RUN_KEY, String(Date.now()));
+    } catch {
+      /* continue */
+    }
+  } else {
+    try {
+      localStorage.setItem(LAST_RUN_KEY, String(Date.now()));
+    } catch {
+      /* ignore */
+    }
   }
 
   let sent = 0;
@@ -172,7 +212,7 @@ export async function checkAndNotifyDueItems(
     const days = daysUntilISO(due);
     if (days === null) continue;
     if (days > daysAhead) continue;
-    if (alreadyShownToday(item.id, days)) continue;
+    if (!opts?.force && alreadyShownToday(item.id, days)) continue;
 
     const title =
       days < 0

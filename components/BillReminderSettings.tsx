@@ -5,6 +5,7 @@ import {
   areBillRemindersEnabled,
   notificationPermission,
   requestNotificationPermission,
+  sendTestBillNotification,
   setBillRemindersEnabled,
 } from "@/lib/reminders/billNotifications";
 import { initAudio, playFanfare } from "@/lib/sounds";
@@ -43,7 +44,6 @@ export default function BillReminderSettings() {
   async function enableReminders() {
     setBusy(true);
     setNote("");
-    // Unlock audio so fanfare can play later (and for this success cue)
     await initAudio();
     const result = await requestNotificationPermission();
     setPerm(result);
@@ -65,7 +65,9 @@ export default function BillReminderSettings() {
     }
     if (result === "denied") {
       setNote(
-        "Notifications are blocked. Enable them in your browser or phone settings for askben.buzz, then try again."
+        ios
+          ? "Blocked by iPhone. Settings → Notifications → AskBen → Allow Notifications, then open the home-screen app and try again."
+          : "Notifications are blocked. Enable them for askben.buzz in browser settings, then try again."
       );
       setBusy(false);
       return;
@@ -73,9 +75,10 @@ export default function BillReminderSettings() {
 
     setBillRemindersEnabled(true);
     setEnabled(true);
-    playFanfare();
+    // Prove pop-ups work right away
+    sendTestBillNotification();
     setNote(
-      "Reminders on — you’ll hear a short fanfare with the pop-up when a bill or debt is due within 3 days (or overdue)."
+      "Reminders on — test pop-up sent. Real bill alerts fire when you open AskBen and something is due within 3 days."
     );
     setBusy(false);
   }
@@ -86,7 +89,21 @@ export default function BillReminderSettings() {
     setNote("Bill reminders turned off.");
   }
 
-  const showIOSHelp = ios && (perm === "unsupported" || !standalone);
+  function testPopup() {
+    void initAudio().then(() => {
+      const ok = sendTestBillNotification();
+      if (!ok) {
+        setPerm(notificationPermission());
+        setNote(
+          "Could not show a pop-up. Permission must be “granted” and (on iPhone) you must open AskBen from the Home Screen icon."
+        );
+      } else {
+        setNote("Test pop-up sent. If you didn’t see it, check Focus mode and notification settings for AskBen.");
+      }
+    });
+  }
+
+  const showIOSHelp = ios && (perm === "unsupported" || !standalone || perm === "denied");
 
   return (
     <div
@@ -100,8 +117,9 @@ export default function BillReminderSettings() {
         Bill & debt reminders
       </h2>
       <p className="mb-3 text-sm text-[#d6c09a]">
-        Get a phone or computer pop-up (with a short fanfare) when something is
-        due in the next 3 days or overdue.
+        Pop-ups (with fanfare) when something is due in the next 3 days or
+        overdue. They fire when you open AskBen — not while the phone is fully
+        asleep with the app closed.
       </p>
 
       {showIOSHelp && (
@@ -113,17 +131,20 @@ export default function BillReminderSettings() {
           }}
         >
           <p className="font-cinzel text-xs font-bold uppercase tracking-widest text-[#c9a84c]">
-            iPhone setup
+            iPhone — if pop-ups stopped
           </p>
           <ol className="mt-2 list-decimal space-y-1 pl-4 text-[#d6c09a]">
-            <li>Tap the Share button in Safari</li>
-            <li>Choose Add to Home Screen</li>
-            <li>Open AskBen from the new home screen icon</li>
-            <li>Come back here and tap Enable</li>
+            <li>Open AskBen from the <b>Home Screen</b> icon (not the Safari tab)</li>
+            <li>
+              Phone Settings → Notifications → AskBen → turn <b>Allow
+              Notifications</b> on
+            </li>
+            <li>Turn off Focus / Do Not Disturb if it is silencing banners</li>
+            <li>Come here and tap Enable, then Send test pop-up</li>
           </ol>
           <p className="mt-2 text-xs text-[#9a7d5a]">
-            Safari in the browser bar cannot show these pop-ups. The home-screen
-            app can (iOS 16.4+).
+            Safari in the browser bar cannot show these. The home-screen app can
+            (iOS 16.4+).
           </p>
         </div>
       )}
@@ -164,17 +185,40 @@ export default function BillReminderSettings() {
         </p>
 
         {enabled ? (
-          <button
-            type="button"
-            onClick={disableReminders}
-            className="w-full rounded-xl px-5 py-3 font-cinzel font-bold text-[#c9a84c]"
-            style={{
-              background: "rgba(107,68,35,.18)",
-              border: "1px solid rgba(201,168,76,.35)",
-            }}
-          >
-            Turn reminders off
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={testPopup}
+              className="w-full rounded-xl px-5 py-3 font-cinzel font-bold"
+              style={{ background: "#c9a84c", color: "#1a0f0a" }}
+            >
+              Send test pop-up
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void initAudio().then(() => playFanfare());
+              }}
+              className="w-full rounded-xl px-5 py-2 font-cinzel text-sm font-bold text-[#c9a84c]"
+              style={{
+                background: "rgba(107,68,35,.12)",
+                border: "1px solid rgba(201,168,76,.25)",
+              }}
+            >
+              Preview fanfare only
+            </button>
+            <button
+              type="button"
+              onClick={disableReminders}
+              className="w-full rounded-xl px-5 py-3 font-cinzel font-bold text-[#c9a84c]"
+              style={{
+                background: "rgba(107,68,35,.18)",
+                border: "1px solid rgba(201,168,76,.35)",
+              }}
+            >
+              Turn reminders off
+            </button>
+          </>
         ) : (
           <button
             type="button"
@@ -184,22 +228,6 @@ export default function BillReminderSettings() {
             style={{ background: "#c9a84c", color: "#1a0f0a" }}
           >
             {busy ? "Requesting permission…" : "Enable bill reminders"}
-          </button>
-        )}
-
-        {enabled && (
-          <button
-            type="button"
-            onClick={() => {
-              void initAudio().then(() => playFanfare());
-            }}
-            className="w-full rounded-xl px-5 py-2 font-cinzel text-sm font-bold text-[#c9a84c]"
-            style={{
-              background: "rgba(107,68,35,.12)",
-              border: "1px solid rgba(201,168,76,.25)",
-            }}
-          >
-            Preview fanfare
           </button>
         )}
 
