@@ -1,15 +1,16 @@
 "use client";
-import { useEffect, useState } from "react";
+
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
 
 export default function DebtPage() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace("/bills");
+  }, [router]);
   return (
-    <div className="min-h-screen flex items-center justify-center p-6" style={{ background: "#1a0f0a", color: "#c9a84c" }}>
-      <div className="max-w-md text-center space-y-4">
-        <h1 className="text-2xl font-bold">Debt page restoring…</h1>
-        <p className="text-sm" style={{ color: "#9a7d5a" }}>
-          A bad deploy emptied this page. Full debt page is being restored momentarily.
-        </p>
-      </div>
+    <div className="min-h-screen flex items-center justify-center" style={{ background: "#1a0f0a" }}>
+      <p className="font-cinzel" style={{ color: "#c9a84c" }}>Opening Post Office…</p>
     </div>
   );
 }
