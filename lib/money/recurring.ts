@@ -157,13 +157,11 @@ export function expandBiweeklyInRange(
   let anchor = parseDateSafe(anchorISO);
   if (!anchor) return [];
 
-  // Walk back so we don't miss earlier dates in the range
   const cursor = new Date(anchor);
   cursor.setHours(12, 0, 0, 0);
   while (cursor > rangeStart) {
     cursor.setDate(cursor.getDate() - 14);
   }
-  // Now cursor is on or before rangeStart; step forward
   while (cursor < rangeStart) {
     cursor.setDate(cursor.getDate() + 14);
   }
@@ -183,7 +181,6 @@ export function expandWeeklyFromAnchor(
 ): string[] {
   let anchor = parseDateSafe(anchorISO);
   if (!anchor) {
-    // default: next same weekday as today is not enough — use rangeStart
     anchor = new Date(rangeStart);
   }
   const cursor = new Date(anchor);
@@ -274,57 +271,122 @@ export function daysUntil(dateISO?: string | null) {
 
 export type IncomeCadence = {
   frequency: "weekly" | "biweekly" | "monthly" | "unknown";
+  /** Typical amount per paycheck (recent median). */
   avgAmount: number;
+  /** Same as avgAmount — kept for callers. */
+  perPayAmount: number;
+  /** Approximate weekly earnings from cadence. */
+  weeklyEquivalent: number;
   anchorISO: string | null;
   sampleCount: number;
+  windowDays: number;
 };
 
-/** Detect paycheck cadence from recent income dates. */
-export function detectIncomeCadence(
-  rows: { amount?: number | string | null; date_iso?: string | null }[]
-): IncomeCadence {
-  const cleaned = rows
-    .map((r) => ({
-      amount: Number(r.amount) || 0,
-      date: String(r.date_iso || "").slice(0, 10),
-    }))
-    .filter((r) => r.amount >= 50 && /^\d{4}-\d{2}-\d{2}$/.test(r.date))
-    .sort((a, b) => a.date.localeCompare(b.date));
+function median(nums: number[]): number {
+  if (nums.length === 0) return 0;
+  const s = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 === 0 ? (s[mid - 1] + s[mid]) / 2 : s[mid];
+}
 
-  if (cleaned.length === 0) {
-    return {
-      frequency: "unknown",
-      avgAmount: 0,
-      anchorISO: null,
-      sampleCount: 0,
-    };
+/**
+ * Detect paycheck cadence from **recent** income only.
+ * - Last ~90 days (or last 8 pay events)
+ * - Same-day deposits are summed into one paycheck
+ * - Tiny tips/refunds filtered out; median of recent pay used (not all-time mean)
+ */
+export function detectIncomeCadence(
+  rows: { amount?: number | string | null; date_iso?: string | null }[],
+  opts?: { windowDays?: number; maxPays?: number }
+): IncomeCadence {
+  const windowDays = opts?.windowDays ?? 90;
+  const maxPays = opts?.maxPays ?? 8;
+
+  const empty: IncomeCadence = {
+    frequency: "unknown",
+    avgAmount: 0,
+    perPayAmount: 0,
+    weeklyEquivalent: 0,
+    anchorISO: null,
+    sampleCount: 0,
+    windowDays,
+  };
+
+  const today = startOfToday();
+  const cutoff = new Date(today);
+  cutoff.setDate(cutoff.getDate() - windowDays);
+
+  // Group by date so multiple deposit lines that day = one paycheck
+  const byDate = new Map<string, number>();
+  for (const r of rows) {
+    const date = String(r.date_iso || "").slice(0, 10);
+    const amount = Number(r.amount) || 0;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || amount <= 0) continue;
+    const d = parseDateSafe(date);
+    if (!d || d < cutoff) continue;
+    byDate.set(date, (byDate.get(date) || 0) + amount);
   }
 
-  const amounts = cleaned.map((c) => c.amount);
-  const avgAmount =
-    amounts.reduce((s, n) => s + n, 0) / Math.max(amounts.length, 1);
+  let pays = [...byDate.entries()]
+    .map(([date, amount]) => ({ date, amount }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (pays.length === 0) return empty;
+
+  // Prefer substantial pays (real take-home). Keep top tier relative to recent max.
+  const maxPay = Math.max(...pays.map((p) => p.amount));
+  const floor = Math.max(200, maxPay * 0.35);
+  let substantial = pays.filter((p) => p.amount >= floor);
+  if (substantial.length === 0) substantial = pays;
+
+  // Most recent N only — ignores old low DoorDash / short weeks
+  substantial = substantial.slice(-maxPays);
+
+  const amounts = substantial.map((p) => p.amount);
+  const perPayAmount = Math.round(median(amounts) * 100) / 100;
 
   const gaps: number[] = [];
-  for (let i = 1; i < cleaned.length; i++) {
-    const a = parseDateSafe(cleaned[i - 1].date)!;
-    const b = parseDateSafe(cleaned[i].date)!;
+  for (let i = 1; i < substantial.length; i++) {
+    const a = parseDateSafe(substantial[i - 1].date)!;
+    const b = parseDateSafe(substantial[i].date)!;
     const days = Math.round((b.getTime() - a.getTime()) / 86400000);
     if (days >= 5 && days <= 40) gaps.push(days);
   }
 
   let frequency: IncomeCadence["frequency"] = "unknown";
   if (gaps.length > 0) {
-    const med = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
-    if (med >= 5 && med <= 9) frequency = "weekly";
-    else if (med >= 12 && med <= 18) frequency = "biweekly";
-    else if (med >= 25 && med <= 35) frequency = "monthly";
+    const medGap = median(gaps);
+    if (medGap >= 5 && medGap <= 9) frequency = "weekly";
+    else if (medGap >= 10 && medGap <= 18) frequency = "biweekly";
+    else if (medGap >= 25 && medGap <= 35) frequency = "monthly";
+  } else if (substantial.length === 1) {
+    // One recent paycheck — assume biweekly ADP-style if amount looks like a full check
+    frequency = perPayAmount >= 600 ? "biweekly" : "weekly";
   }
+
+  let weeklyEquivalent = perPayAmount;
+  if (frequency === "biweekly") weeklyEquivalent = perPayAmount / 2;
+  else if (frequency === "monthly") weeklyEquivalent = perPayAmount / 4.33;
+  else if (frequency === "unknown") {
+    // Soft guess: if amount is large, treat as biweekly take-home
+    if (perPayAmount >= 700) {
+      frequency = "biweekly";
+      weeklyEquivalent = perPayAmount / 2;
+    } else {
+      frequency = "weekly";
+      weeklyEquivalent = perPayAmount;
+    }
+  }
+  weeklyEquivalent = Math.round(weeklyEquivalent * 100) / 100;
 
   return {
     frequency,
-    avgAmount,
-    anchorISO: cleaned[cleaned.length - 1].date,
-    sampleCount: cleaned.length,
+    avgAmount: perPayAmount,
+    perPayAmount,
+    weeklyEquivalent,
+    anchorISO: substantial[substantial.length - 1].date,
+    sampleCount: substantial.length,
+    windowDays,
   };
 }
 
@@ -334,7 +396,7 @@ export function expandProjectedIncome(
   rangeStart: Date,
   rangeEnd: Date
 ): { date: string; amount: number }[] {
-  if (cadence.sampleCount === 0 || cadence.avgAmount <= 0) return [];
+  if (cadence.sampleCount === 0 || cadence.perPayAmount <= 0) return [];
 
   let dates: string[] = [];
   if (cadence.frequency === "weekly") {
@@ -347,13 +409,12 @@ export function expandProjectedIncome(
       : null;
     dates = expandMonthlyInRange(day, rangeStart, rangeEnd, cadence.anchorISO);
   } else {
-    // Unknown — still show next occurrence from last paycheck + 14 days as soft biweekly guess
     dates = expandBiweeklyInRange(cadence.anchorISO, rangeStart, rangeEnd);
   }
 
-  // Don't project dates on/before the last logged paycheck (already in history)
+  const amount = cadence.perPayAmount;
   const anchor = cadence.anchorISO;
   return dates
     .filter((d) => !anchor || d > anchor)
-    .map((date) => ({ date, amount: cadence.avgAmount }));
+    .map((date) => ({ date, amount }));
 }
