@@ -1,4 +1,4 @@
-import { daysUntil, nextDateFromDueDay, todayLocalISO } from "./dates";
+import { daysUntil, nextDateFromDueDay } from "./dates";
 import { clampMoney } from "./math";
 
 export type PriorityKind = "bill" | "debt";
@@ -28,27 +28,31 @@ export type PriorityResult = {
   reasons: string[];
 };
 
-/** True ISO date (YYYY-MM-DD), not frequency labels like "biweekly". */
 function isISODate(value?: string | null): value is string {
   if (!value) return false;
   const s = String(value).slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(s);
 }
 
+function isOnce(item: PriorityInput): boolean {
+  const raw = String(item.due || "").toLowerCase();
+  return raw === "once" || raw === "one time" || raw === "one-time";
+}
+
 /**
- * Resolve the *next* actionable due date.
- * - Never treat frequency strings (due = "biweekly") as dates.
- * - If stored due_date is in the past, roll forward via due_day (or day-of-month from due_date).
- * - Paid-this-month items still get a resolved date for display, but scoring treats them as paid.
+ * Resolve the next actionable due date.
+ * Monthly/recurring items with a past due_date always roll forward.
+ * One-time items keep their date (can be overdue).
  */
 export function resolveDueDate(item: PriorityInput): string | null {
   const stored = isISODate(item.due_date) ? String(item.due_date).slice(0, 10) : null;
   const days = stored ? daysUntil(stored) : null;
 
-  // Future or today — keep stored date
   if (stored && days !== null && days >= 0) return stored;
 
-  // Prefer explicit due_day, else day-of-month from stale due_date
+  // One-time: do not invent a future date
+  if (isOnce(item)) return stored;
+
   const dayNum =
     item.due_day != null && item.due_day !== ""
       ? Number(item.due_day)
@@ -59,7 +63,10 @@ export function resolveDueDate(item: PriorityInput): string | null {
   const rolled = nextDateFromDueDay(dayNum);
   if (rolled) return rolled;
 
-  // Last resort: keep stored past date so UI can still show "overdue" when nothing to roll with
+  // Recurring with no day info: do not keep a past date as "overdue forever"
+  // Prefer null so UI shows "No due date" instead of false overdue.
+  if (stored && days !== null && days < 0) return null;
+
   return stored;
 }
 
@@ -87,7 +94,7 @@ export function getPriorityReasons(item: PriorityInput): string[] {
     else if (days <= 3) reasons.push("Due within 3 days");
     else if (days <= 7) reasons.push("Due within 7 days");
     else if (days <= 14) reasons.push("Due within 14 days");
-  } else {
+  } else if (!dueDate) {
     reasons.push("No due date found");
   }
 
@@ -200,7 +207,6 @@ export function prioritizeMoneyItems(items: PriorityInput[]): PriorityResult[] {
   return items
     .map((item) => {
       const resolvedDueDate = resolveDueDate(item);
-      // Paid items are never "overdue" in daysUntilDue for ranking display
       const daysUntilDue = item.is_paid_this_month
         ? null
         : daysUntil(resolvedDueDate);
@@ -229,7 +235,6 @@ export function prioritizeMoneyItems(items: PriorityInput[]): PriorityResult[] {
     });
 }
 
-/** Sum of amounts that are truly overdue (unpaid + past resolved due). */
 export function sumOverdue(items: PriorityResult[]): number {
   return items.reduce((sum, r) => {
     if (r.item.is_paid_this_month) return sum;

@@ -12,10 +12,20 @@ export function currentMonthStartISO() {
   return `${y}-${m}-01`;
 }
 
+/** Format a Date as YYYY-MM-DD in local time (not UTC). */
+export function toLocalISODate(d: Date) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export function daysUntil(value?: string | null) {
   if (!value) return null;
 
-  const clean = value.slice(0, 10);
+  const clean = String(value).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
+
   const target = new Date(`${clean}T00:00:00`);
   const today = new Date(`${todayLocalISO()}T00:00:00`);
 
@@ -26,6 +36,9 @@ export function daysUntil(value?: string | null) {
   );
 }
 
+/**
+ * Next monthly occurrence of a due day on or after today, in local calendar dates.
+ */
 export function nextDateFromDueDay(dueDay?: number | string | null) {
   const day = Number(dueDay);
   if (!day || day < 1 || day > 31) return null;
@@ -42,7 +55,7 @@ export function nextDateFromDueDay(dueDay?: number | string | null) {
     due = new Date(year, month + 1, Math.min(day, nextMonthLastDay));
   }
 
-  return due.toISOString().slice(0, 10);
+  return toLocalISODate(due);
 }
 
 export function isWithinNextDays(date?: string | null, daysAhead = 7) {
