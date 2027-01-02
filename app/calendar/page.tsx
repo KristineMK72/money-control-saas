@@ -6,6 +6,8 @@ import { clampMoney, money } from "@/lib/money/math";
 import {
   normalizeFrequency,
   expandObligationDates,
+  detectIncomeCadence,
+  expandProjectedIncome,
   type PayFrequency,
 } from "@/lib/money/recurring";
 
@@ -31,13 +33,20 @@ type DebtRow = {
   note?: string | null;
 };
 
+type IncomeRow = {
+  id: string;
+  amount: number | string | null;
+  date_iso: string | null;
+  source_name?: string | null;
+};
+
 type CalendarItem = {
   id: string;
   name: string;
   amount: number;
   date: Date;
-  type: "bill" | "debt";
-  frequency: PayFrequency;
+  type: "bill" | "debt" | "income" | "payday";
+  frequency: PayFrequency | "projected";
 };
 
 function iso(date: Date) {
@@ -64,6 +73,7 @@ export default function CalendarPage() {
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
   const [bills, setBills] = useState<BillRow[]>([]);
   const [debts, setDebts] = useState<DebtRow[]>([]);
+  const [income, setIncome] = useState<IncomeRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [viewDate, setViewDate] = useState(() => {
@@ -77,18 +87,23 @@ export default function CalendarPage() {
   useEffect(() => {
     async function load() {
       setLoading(true);
-      const { data: { user }, error } = await supabase.auth.getUser();
+      const {
+        data: { user },
+        error,
+      } = await supabase.auth.getUser();
       if (error || !user) {
         setMessage(error?.message || "Sign in to view the calendar.");
         setLoading(false);
         return;
       }
-      const [billsRes, debtsRes] = await Promise.all([
+      const [billsRes, debtsRes, incomeRes] = await Promise.all([
         supabase.from("bills").select("*").eq("user_id", user.id),
         supabase.from("debts").select("*").eq("user_id", user.id),
+        supabase.from("income_entries").select("id, amount, date_iso, source_name").eq("user_id", user.id),
       ]);
       setBills((billsRes.data || []) as BillRow[]);
       setDebts((debtsRes.data || []) as DebtRow[]);
+      setIncome((incomeRes.data || []) as IncomeRow[]);
       setLoading(false);
     }
     void load();
@@ -145,8 +160,44 @@ export default function CalendarPage() {
       }
     }
 
+    // Logged paydays in this month
+    for (const row of income) {
+      const dateIso = String(row.date_iso || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) continue;
+      const d = new Date(`${dateIso}T12:00:00`);
+      if (d < start || d > end) continue;
+      const amt = clampMoney(row.amount);
+      if (amt <= 0) continue;
+      out.push({
+        id: `income-${row.id}`,
+        name: row.source_name || "Payday",
+        amount: amt,
+        date: d,
+        type: "income",
+        frequency: "once",
+      });
+    }
+
+    // Projected future paydays from detected cadence
+    const cadence = detectIncomeCadence(income);
+    if (cadence.sampleCount > 0 && cadence.perPayAmount > 0) {
+      const projected = expandProjectedIncome(cadence, start, end);
+      for (const p of projected) {
+        // Skip if we already logged income that day
+        if (out.some((i) => i.type === "income" && iso(i.date) === p.date)) continue;
+        out.push({
+          id: `payday-${p.date}`,
+          name: `Payday (${cadence.frequency})`,
+          amount: p.amount,
+          date: new Date(`${p.date}T12:00:00`),
+          type: "payday",
+          frequency: "projected",
+        });
+      }
+    }
+
     return out.sort((a, b) => a.date.getTime() - b.date.getTime());
-  }, [bills, debts, viewMonth, viewYear]);
+  }, [bills, debts, income, viewMonth, viewYear]);
 
   const calendarCells = useMemo(() => {
     const firstDay = new Date(viewYear, viewMonth, 1);
@@ -157,8 +208,13 @@ export default function CalendarPage() {
       if (dayNumber <= 0) return null;
       const date = new Date(viewYear, viewMonth, dayNumber);
       const dayItems = items.filter((i) => iso(i.date) === iso(date));
-      const due = dayItems.reduce((s, i) => s + i.amount, 0);
-      return { dayNumber, date, items: dayItems, due };
+      const due = dayItems
+        .filter((i) => i.type === "bill" || i.type === "debt")
+        .reduce((s, i) => s + i.amount, 0);
+      const pay = dayItems
+        .filter((i) => i.type === "income" || i.type === "payday")
+        .reduce((s, i) => s + i.amount, 0);
+      return { dayNumber, date, items: dayItems, due, pay };
     });
   }, [items, viewMonth, viewYear]);
 
@@ -167,7 +223,9 @@ export default function CalendarPage() {
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center" style={{ background: "#1a0f0a" }}>
-        <p className="font-cinzel" style={{ color: "#c9a84c" }}>Consulting the almanac…</p>
+        <p className="font-cinzel" style={{ color: "#c9a84c" }}>
+          Consulting the almanac…
+        </p>
       </div>
     );
   }
@@ -176,14 +234,36 @@ export default function CalendarPage() {
     <div className="min-h-screen pb-28" style={{ background: "rgba(10,5,2,0.95)", fontFamily: "EB Garamond, serif" }}>
       <div className="mx-auto max-w-5xl px-4 py-6 space-y-5">
         <div className="flex items-center justify-between gap-2">
-          <h1 className="font-cinzel text-2xl font-bold" style={{ color: "#c9a84c" }}>AskBen Calendar</h1>
+          <h1 className="font-cinzel text-2xl font-bold" style={{ color: "#c9a84c" }}>
+            AskBen Calendar
+          </h1>
           <div className="flex gap-2">
-            <button type="button" onClick={() => setViewDate(new Date(viewYear, viewMonth - 1, 1))} className="rounded-lg px-3 py-1 text-xs" style={{ border: "1px solid rgba(201,168,76,0.4)", color: "#c9a84c" }}>Prev</button>
-            <button type="button" onClick={() => setViewDate(new Date(viewYear, viewMonth + 1, 1))} className="rounded-lg px-3 py-1 text-xs" style={{ border: "1px solid rgba(201,168,76,0.4)", color: "#c9a84c" }}>Next</button>
+            <button
+              type="button"
+              onClick={() => setViewDate(new Date(viewYear, viewMonth - 1, 1))}
+              className="rounded-lg px-3 py-1 text-xs"
+              style={{ border: "1px solid rgba(201,168,76,0.4)", color: "#c9a84c" }}
+            >
+              Prev
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewDate(new Date(viewYear, viewMonth + 1, 1))}
+              className="rounded-lg px-3 py-1 text-xs"
+              style={{ border: "1px solid rgba(201,168,76,0.4)", color: "#c9a84c" }}
+            >
+              Next
+            </button>
           </div>
         </div>
-        <p className="text-sm italic" style={{ color: "#9a7d5a" }}>{monthLabel}</p>
-        {message && <p className="text-sm" style={{ color: "#f87171" }}>{message}</p>}
+        <p className="text-sm italic" style={{ color: "#9a7d5a" }}>
+          {monthLabel} · red = bills/debts · green = paydays
+        </p>
+        {message && (
+          <p className="text-sm" style={{ color: "#f87171" }}>
+            {message}
+          </p>
+        )}
 
         <div className="grid grid-cols-7 gap-1 text-center text-[10px] uppercase tracking-wide mb-1" style={{ color: "#9a7d5a" }}>
           {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
@@ -199,27 +279,53 @@ export default function CalendarPage() {
                 key={cell.dayNumber}
                 className="min-h-[72px] rounded-lg p-1.5 text-left"
                 style={{
-                  background: cell.due > 0 ? "rgba(248,113,113,0.08)" : "rgba(107,68,35,0.12)",
+                  background:
+                    cell.pay > 0
+                      ? "rgba(74,222,128,0.1)"
+                      : cell.due > 0
+                        ? "rgba(248,113,113,0.08)"
+                        : "rgba(107,68,35,0.12)",
                   border: "1px solid rgba(107,68,35,0.25)",
                 }}
               >
-                <p className="text-xs font-bold" style={{ color: "#c9a84c" }}>{cell.dayNumber}</p>
+                <p className="text-xs font-bold" style={{ color: "#c9a84c" }}>
+                  {cell.dayNumber}
+                </p>
                 {cell.items.slice(0, 3).map((item) => (
                   <p
                     key={item.id}
                     className="text-[9px] leading-tight truncate"
-                    style={{ color: "#f87171" }}
+                    style={{
+                      color:
+                        item.type === "income" || item.type === "payday" ? "#4ade80" : "#f87171",
+                    }}
                     title={`${item.name} · ${item.frequency}`}
                   >
+                    {item.type === "payday" ? "💰 " : item.type === "income" ? "+ " : ""}
                     {item.name}
-                    {item.frequency === "biweekly" ? " (bi)" : item.frequency === "weekly" ? " (wk)" : ""}
+                    {item.frequency === "biweekly"
+                      ? " (bi)"
+                      : item.frequency === "weekly"
+                        ? " (wk)"
+                        : item.frequency === "projected"
+                          ? " ~"
+                          : ""}
                   </p>
                 ))}
                 {cell.items.length > 3 && (
-                  <p className="text-[9px]" style={{ color: "#9a7d5a" }}>+{cell.items.length - 3} more</p>
+                  <p className="text-[9px]" style={{ color: "#9a7d5a" }}>
+                    +{cell.items.length - 3} more
+                  </p>
+                )}
+                {cell.pay > 0 && (
+                  <p className="text-[10px] font-bold" style={{ color: "#4ade80" }}>
+                    +{money(cell.pay)}
+                  </p>
                 )}
                 {cell.due > 0 && (
-                  <p className="text-[10px] font-bold" style={{ color: "#f87171" }}>−{money(cell.due)}</p>
+                  <p className="text-[10px] font-bold" style={{ color: "#f87171" }}>
+                    −{money(cell.due)}
+                  </p>
                 )}
               </div>
             )
@@ -227,16 +333,35 @@ export default function CalendarPage() {
         </div>
 
         <div className="rounded-xl p-4" style={{ background: "rgba(12,6,3,0.92)", border: "1px solid rgba(107,68,35,0.35)" }}>
-          <h2 className="font-cinzel font-bold mb-2" style={{ color: "#c9a84c" }}>This month</h2>
+          <h2 className="font-cinzel font-bold mb-2" style={{ color: "#c9a84c" }}>
+            This month
+          </h2>
           <div className="space-y-1">
-            {items.length === 0 && <p className="text-xs italic" style={{ color: "#9a7d5a" }}>No obligations expanded for this month.</p>}
+            {items.length === 0 && (
+              <p className="text-xs italic" style={{ color: "#9a7d5a" }}>
+                No obligations or paydays for this month.
+              </p>
+            )}
             {items.map((item) => (
-              <div key={item.id} className="flex justify-between text-sm py-1" style={{ borderTop: "1px solid rgba(107,68,35,0.2)" }}>
+              <div
+                key={item.id}
+                className="flex justify-between text-sm py-1"
+                style={{ borderTop: "1px solid rgba(107,68,35,0.2)" }}
+              >
                 <span style={{ color: "#e8d5b7" }}>
                   {item.name}
-                  <span className="text-xs ml-1" style={{ color: "#9a7d5a" }}>· {item.frequency} · {iso(item.date)}</span>
+                  <span className="text-xs ml-1" style={{ color: "#9a7d5a" }}>
+                    · {item.type} · {iso(item.date)}
+                  </span>
                 </span>
-                <span style={{ color: "#f87171" }}>−{money(item.amount)}</span>
+                <span
+                  style={{
+                    color: item.type === "income" || item.type === "payday" ? "#4ade80" : "#f87171",
+                  }}
+                >
+                  {item.type === "income" || item.type === "payday" ? "+" : "−"}
+                  {money(item.amount)}
+                </span>
               </div>
             ))}
           </div>
