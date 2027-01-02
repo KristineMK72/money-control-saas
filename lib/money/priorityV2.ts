@@ -1,4 +1,4 @@
-import { daysUntil, nextDateFromDueDay } from "./dates";
+import { daysUntil, nextDateFromDueDay, todayLocalISO } from "./dates";
 import { clampMoney } from "./math";
 
 export type PriorityKind = "bill" | "debt";
@@ -28,8 +28,39 @@ export type PriorityResult = {
   reasons: string[];
 };
 
+/** True ISO date (YYYY-MM-DD), not frequency labels like "biweekly". */
+function isISODate(value?: string | null): value is string {
+  if (!value) return false;
+  const s = String(value).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s);
+}
+
+/**
+ * Resolve the *next* actionable due date.
+ * - Never treat frequency strings (due = "biweekly") as dates.
+ * - If stored due_date is in the past, roll forward via due_day (or day-of-month from due_date).
+ * - Paid-this-month items still get a resolved date for display, but scoring treats them as paid.
+ */
 export function resolveDueDate(item: PriorityInput): string | null {
-  return item.due_date ?? item.due ?? nextDateFromDueDay(item.due_day);
+  const stored = isISODate(item.due_date) ? String(item.due_date).slice(0, 10) : null;
+  const days = stored ? daysUntil(stored) : null;
+
+  // Future or today — keep stored date
+  if (stored && days !== null && days >= 0) return stored;
+
+  // Prefer explicit due_day, else day-of-month from stale due_date
+  const dayNum =
+    item.due_day != null && item.due_day !== ""
+      ? Number(item.due_day)
+      : stored
+        ? new Date(`${stored}T12:00:00`).getDate()
+        : null;
+
+  const rolled = nextDateFromDueDay(dayNum);
+  if (rolled) return rolled;
+
+  // Last resort: keep stored past date so UI can still show "overdue" when nothing to roll with
+  return stored;
 }
 
 export function priorityAmount(item: PriorityInput): number {
@@ -169,7 +200,10 @@ export function prioritizeMoneyItems(items: PriorityInput[]): PriorityResult[] {
   return items
     .map((item) => {
       const resolvedDueDate = resolveDueDate(item);
-      const daysUntilDue = daysUntil(resolvedDueDate);
+      // Paid items are never "overdue" in daysUntilDue for ranking display
+      const daysUntilDue = item.is_paid_this_month
+        ? null
+        : daysUntil(resolvedDueDate);
 
       return {
         item,
@@ -193,4 +227,13 @@ export function prioritizeMoneyItems(items: PriorityInput[]): PriorityResult[] {
 
       return (a.item.name ?? "Unnamed").localeCompare(b.item.name ?? "Unnamed");
     });
+}
+
+/** Sum of amounts that are truly overdue (unpaid + past resolved due). */
+export function sumOverdue(items: PriorityResult[]): number {
+  return items.reduce((sum, r) => {
+    if (r.item.is_paid_this_month) return sum;
+    if (r.daysUntilDue !== null && r.daysUntilDue < 0) return sum + r.amount;
+    return sum;
+  }, 0);
 }
