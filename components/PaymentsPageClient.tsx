@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { clampMoney, money } from "@/lib/money/math";
 import { todayLocalISO } from "@/lib/money/dates";
@@ -66,9 +66,14 @@ function billFreq(b: BillRow): PayFrequency {
   return "monthly";
 }
 
+function readQueryParams() {
+  if (typeof window === "undefined") return { type: null as string | null, id: null as string | null };
+  const q = new URLSearchParams(window.location.search);
+  return { type: q.get("type"), id: q.get("id") };
+}
+
 export default function PaymentsPageClient() {
   const router = useRouter();
-  const search = useSearchParams();
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
 
   const [bills, setBills] = useState<BillRow[]>([]);
@@ -108,14 +113,13 @@ export default function PaymentsPageClient() {
       setDebts((d.data || []) as DebtRow[]);
       setPayments((p.data || []) as PaymentRow[]);
 
-      const qType = search.get("type");
-      const qId = search.get("id");
+      const { type: qType, id: qId } = readQueryParams();
       if (qType === "debt" || qType === "bill") setKind(qType);
       if (qId) setSelectedId(qId);
 
       setLoading(false);
     })();
-  }, [supabase, search]);
+  }, [supabase]);
 
   useEffect(() => {
     if (!selectedId) {
