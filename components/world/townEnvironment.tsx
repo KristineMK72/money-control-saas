@@ -8,8 +8,8 @@ import { BUILDINGS, type TimeMode, type WeatherMode } from "./townConfig";
 
 export function WorldLighting({ weather, mode, isMobile }: { weather: WeatherMode; mode: TimeMode; isMobile: boolean }) {
   const lighting = TIME_LIGHTING_SAFE[mode];
-  const fogNear = weather === "fog" ? 18 : weather === "rain" ? 42 : 68;
-  const fogFar = weather === "fog" ? 145 : weather === "rain" ? 245 : 360;
+  const fogNear = weather === "fog" ? 22 : weather === "rain" ? 50 : 85;
+  const fogFar = weather === "fog" ? 200 : weather === "rain" ? 320 : 480;
   const skySun = mode === "night" ? [0, -15, -20] as [number, number, number] : lighting.sunPosition;
   return (
     <>
@@ -17,7 +17,20 @@ export function WorldLighting({ weather, mode, isMobile }: { weather: WeatherMod
       <Sky distance={4500} sunPosition={skySun} turbidity={mode === "night" ? 10 : weather === "fog" ? 12 : 6} rayleigh={mode === "midday" ? 1.5 : 0.75} mieCoefficient={weather === "fog" ? 0.02 : 0.006} />
       <fog attach="fog" args={[lighting.fog, fogNear, fogFar]} />
       <ambientLight intensity={lighting.ambientIntensity} color={lighting.ambient} />
-      <directionalLight position={lighting.sunPosition} intensity={lighting.sunIntensity} color={lighting.sun} castShadow={!isMobile} shadow-mapSize={[isMobile ? 512 : 2048, isMobile ? 512 : 2048]} shadow-camera-near={1} shadow-camera-far={240} shadow-camera-left={-80} shadow-camera-right={80} shadow-camera-top={80} shadow-camera-bottom={-80} shadow-bias={-0.001} />
+      <directionalLight
+        position={lighting.sunPosition}
+        intensity={lighting.sunIntensity}
+        color={lighting.sun}
+        castShadow={!isMobile}
+        shadow-mapSize={[isMobile ? 512 : 2048, isMobile ? 512 : 2048]}
+        shadow-camera-near={1}
+        shadow-camera-far={320}
+        shadow-camera-left={-140}
+        shadow-camera-right={140}
+        shadow-camera-top={140}
+        shadow-camera-bottom={-140}
+        shadow-bias={-0.001}
+      />
       <hemisphereLight args={lighting.hemisphere} />
     </>
   );
@@ -27,13 +40,13 @@ import { TIME_LIGHTING as TIME_LIGHTING_SAFE } from "./townConfig";
 
 export function LightRain({ isMobile }: { isMobile: boolean }) {
   const rain = useRef<THREE.Points>(null);
-  const count = isMobile ? 90 : 180;
+  const count = isMobile ? 110 : 240;
   const positions = useMemo(() => {
     const data = new Float32Array(count * 3);
     for (let index = 0; index < count; index += 1) {
-      data[index * 3] = (Math.random() - 0.5) * 42;
-      data[index * 3 + 1] = Math.random() * 24;
-      data[index * 3 + 2] = (Math.random() - 0.5) * 42;
+      data[index * 3] = (Math.random() - 0.5) * 80;
+      data[index * 3 + 1] = Math.random() * 28;
+      data[index * 3 + 2] = (Math.random() - 0.5) * 80;
     }
     return data;
   }, [count]);
@@ -45,7 +58,7 @@ export function LightRain({ isMobile }: { isMobile: boolean }) {
     for (let index = 0; index < count; index += 1) {
       const yIndex = index * 3 + 1;
       attribute.array[yIndex] = Number(attribute.array[yIndex]) - delta * 13;
-      if (Number(attribute.array[yIndex]) < 0) attribute.array[yIndex] = 24;
+      if (Number(attribute.array[yIndex]) < 0) attribute.array[yIndex] = 28;
     }
     attribute.needsUpdate = true;
   });
@@ -62,7 +75,7 @@ export function LightRain({ isMobile }: { isMobile: boolean }) {
 export function InfiniteTerrain() {
   return (
     <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 310]} receiveShadow>
-      <planeGeometry args={[1200, 680]} />
+      <planeGeometry args={[1600, 900]} />
       <meshStandardMaterial color="#100c06" roughness={0.98} />
     </mesh>
   );
@@ -79,11 +92,11 @@ export function HarborWater() {
   return (
     <group position={[0, 0, -105]}>
       <mesh ref={deepWater} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.2, -380]}>
-        <planeGeometry args={[1200, 900]} />
+        <planeGeometry args={[1600, 900]} />
         <meshStandardMaterial color="#0b2948" roughness={0.16} metalness={0.72} transparent opacity={0.88} />
       </mesh>
       <mesh ref={nearShore} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.14, 56]}>
-        <planeGeometry args={[1200, 36]} />
+        <planeGeometry args={[1600, 36]} />
         <meshStandardMaterial color="#18506d" roughness={0.28} metalness={0.5} transparent opacity={0.9} />
       </mesh>
     </group>
@@ -94,11 +107,11 @@ export function Shoreline() {
   return (
     <group>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.025, -29.5]} receiveShadow>
-        <planeGeometry args={[1200, 6]} />
+        <planeGeometry args={[1600, 6]} />
         <meshStandardMaterial color="#8d7042" roughness={1} />
       </mesh>
       <mesh position={[0, 0.34, -33]} castShadow receiveShadow>
-        <boxGeometry args={[1200, 0.7, 1.3]} />
+        <boxGeometry args={[1600, 0.7, 1.3]} />
         <meshStandardMaterial color="#3d3930" roughness={0.96} />
       </mesh>
       <group position={[0, 0, -43]}>
@@ -114,18 +127,52 @@ export function Shoreline() {
 export function Street() {
   return (
     <>
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.012, 0]} receiveShadow>
-        <planeGeometry args={[7.5, 80]} />
+      {/* Main north–south avenue — longer for the expanded town */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.012, 10]} receiveShadow>
+        <planeGeometry args={[8, 160]} />
         <meshStandardMaterial color="#1c1408" roughness={0.94} />
       </mesh>
-      {[-3.8, 3.8].map((sx, si) => Array.from({ length: 26 }, (_, i) => (
-        <mesh key={`curb-${si}-${i}`} position={[sx, 0.06, -31 + i * 2.6]} castShadow receiveShadow>
-          <boxGeometry args={[0.28, 0.12, 2.3]} />
-          <meshStandardMaterial color="#1e1810" roughness={0.95} />
-        </mesh>
-      )))}
+      {/* Cross streets for residential lanes */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, -20]} receiveShadow>
+        <planeGeometry args={[120, 5.5]} />
+        <meshStandardMaterial color="#1a140a" roughness={0.95} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 12]} receiveShadow>
+        <planeGeometry args={[120, 5.5]} />
+        <meshStandardMaterial color="#1a140a" roughness={0.95} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 40]} receiveShadow>
+        <planeGeometry args={[100, 5]} />
+        <meshStandardMaterial color="#1a140a" roughness={0.95} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 70]} receiveShadow>
+        <planeGeometry args={[80, 5]} />
+        <meshStandardMaterial color="#1a140a" roughness={0.95} />
+      </mesh>
+      {/* Outer lane paths */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[-78, 0.008, 5]} receiveShadow>
+        <planeGeometry args={[5, 80]} />
+        <meshStandardMaterial color="#181410" roughness={0.97} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[78, 0.008, 5]} receiveShadow>
+        <planeGeometry args={[5, 80]} />
+        <meshStandardMaterial color="#181410" roughness={0.97} />
+      </mesh>
+      {[-4.1, 4.1].map((sx, si) =>
+        Array.from({ length: 48 }, (_, i) => (
+          <mesh key={`curb-${si}-${i}`} position={[sx, 0.06, -55 + i * 2.8]} castShadow receiveShadow>
+            <boxGeometry args={[0.28, 0.12, 2.5]} />
+            <meshStandardMaterial color="#1e1810" roughness={0.95} />
+          </mesh>
+        ))
+      )}
       {BUILDINGS.map((b) => (
-        <mesh key={`path-${b.id}`} rotation={[-Math.PI / 2, 0, 0]} position={[b.x < 0 ? -6.5 : 6.5, 0.008, b.z]} receiveShadow>
+        <mesh
+          key={`path-${b.id}`}
+          rotation={[-Math.PI / 2, 0, 0]}
+          position={[b.x < 0 ? Math.min(b.x + 6, -6.5) : Math.max(b.x - 6, 6.5), 0.008, b.z]}
+          receiveShadow
+        >
           <planeGeometry args={[5, b.d]} />
           <meshStandardMaterial color="#181410" roughness={0.97} />
         </mesh>
@@ -146,7 +193,7 @@ export function LanternPost({ position, intensity }: { position: [number, number
           <boxGeometry args={[0.32, 0.44, 0.32]} />
           <meshStandardMaterial color="#c9a84c" emissive="#c9a84c" emissiveIntensity={Math.max(0.7, intensity * 0.16)} transparent opacity={0.82} />
         </mesh>
-        <pointLight intensity={intensity} distance={intensity >= 8 ? 20 : intensity >= 5 ? 17 : 12} color="#fbbf24" decay={2} />
+        <pointLight intensity={intensity} distance={intensity >= 8 ? 22 : intensity >= 5 ? 18 : 13} color="#fbbf24" decay={2} />
       </group>
     </group>
   );
@@ -169,7 +216,26 @@ export function Fountain() {
 }
 
 export function Trees() {
-  const positions: [number, number, number, number][] = [[-24,0,-30,1.2],[-26,0,-10,1.1],[-24,0,12,1.3],[24,0,-30,1.1],[26,0,-10,1.2],[24,0,12,1.0],[-56,0,28,1.4],[56,0,30,1.5],[-50,0,42,1.1],[50,0,44,1.2],[0,0,-45,1.3],[18,0,-38,1.0],[-18,0,-38,1.1]];
+  const positions: [number, number, number, number][] = [
+    // Inner civic
+    [-24, 0, -30, 1.2], [-26, 0, -10, 1.1], [-24, 0, 12, 1.3], [24, 0, -30, 1.1], [26, 0, -10, 1.2], [24, 0, 12, 1.0],
+    [0, 0, -45, 1.3], [18, 0, -38, 1.0], [-18, 0, -38, 1.1],
+    // West residential
+    [-56, 0, 28, 1.4], [-50, 0, 42, 1.1], [-48, 0, -8, 1.2], [-62, 0, -18, 1.15], [-68, 0, 8, 1.25], [-70, 0, 36, 1.3],
+    [-88, 0, -12, 1.2], [-90, 0, 18, 1.35], [-100, 0, 6, 1.1],
+    // East residential
+    [56, 0, 30, 1.5], [50, 0, 44, 1.2], [48, 0, -8, 1.15], [62, 0, -18, 1.2], [68, 0, 8, 1.25], [70, 0, 36, 1.3],
+    [88, 0, -12, 1.2], [90, 0, 18, 1.35], [100, 0, 6, 1.1],
+    // South
+    [-20, 0, 68, 1.2], [20, 0, 72, 1.15], [-40, 0, 70, 1.3], [40, 0, 70, 1.25], [0, 0, 80, 1.4],
+    [-60, 0, 90, 1.2], [60, 0, 90, 1.2],
+    // Northwest / northeast
+    [-48, 0, -58, 1.25], [-65, 0, -52, 1.15], [48, 0, -58, 1.25], [65, 0, -52, 1.15],
+    [-30, 0, -70, 1.1], [30, 0, -70, 1.1],
+    // Fill
+    [-110, 0, 40, 1.3], [110, 0, 40, 1.3], [-120, 0, -20, 1.2], [120, 0, -20, 1.2],
+    [-15, 0, 100, 1.35], [15, 0, 100, 1.35],
+  ];
   return (
     <>
       {positions.map(([x, , z, s], i) => (
