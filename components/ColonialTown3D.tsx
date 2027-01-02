@@ -30,7 +30,11 @@ function useMultiplayer(userId: string | null, username: string, avatarIdx: numb
       const state = ch.presenceState<PlayerState>();
       const out: Record<string, PlayerState> = {};
       for (const [key, vals] of Object.entries(state)) {
-        if (key !== userId && Array.isArray(vals) && vals[0]) out[key] = vals[0] as PlayerState;
+        if (!Array.isArray(vals) || !vals[0]) continue;
+        const p = vals[0] as PlayerState;
+        // Never render local player as an OtherPlayer (presence key may not equal userId)
+        if (key === userId || p.userId === userId) continue;
+        out[key] = p;
       }
       setOthers(out);
     }).subscribe(async (status) => {
