@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { clampMoney, money } from "@/lib/money/math";
 import { currentMonthStartISO, todayLocalISO } from "@/lib/money/dates";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import BenBubble from "@/components/BenBubble";
+import { BenEngine } from "@/lib/ben/engine";
 
 type SpendRow = { id: string; amount: number | string | null; category: string | null; date_iso?: string | null };
 type IncomeRow = { id: string; amount: number | string | null; date_iso: string | null; source_name?: string | null; created_at?: string | null };
@@ -234,6 +236,16 @@ export default function DashboardPage() {
     return list.sort((a, b) => a.days - b.days);
   }, [billsRows, debtRows, paidByBill, paidByDebt]);
 
+  const stillDue = billsRemaining + debtMinsRemaining;
+  const ben = BenEngine.getForecastMessage({
+    name: null,
+    timeframeLabel: viewMode === "month" ? "This month in the Governor's Office" : "The full ledger",
+    totalNeeded: stillDue,
+    incomeSoFar: totalIncome,
+    incomeGap: Math.max(0, stillDue - totalIncome),
+    dailyIncomeNeeded: Math.max(1, Math.ceil(Math.max(0, stillDue - totalIncome) / 30)),
+  });
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center" style={{ background: "#1a0f0a" }}>
@@ -255,6 +267,10 @@ export default function DashboardPage() {
           <p className="font-cinzel text-xs uppercase tracking-[0.22em]" style={{ color: "#5a4030" }}>AskBen Command Center</p>
           <h1 className="font-cinzel text-3xl font-bold mt-0.5" style={{ color: "#c9a84c" }}>Governor&apos;s Office</h1>
           <p className="mt-0.5 text-sm italic" style={{ color: "#7a5d3a" }}>Good morrow, Governor. The Treasury awaits thy guidance.</p>
+        </div>
+
+        <div className="rounded-2xl p-1" style={{ background: "rgba(12,6,3,0.5)" }}>
+          <BenBubble message={ben.text} mood={ben.mood} />
         </div>
 
         {notice && <p className="text-sm rounded-lg p-3" style={{ background: "rgba(248,113,113,0.1)", color: "#f87171" }}>{notice}</p>}
