@@ -34,7 +34,6 @@ export function setBillRemindersEnabled(on: boolean) {
   if (typeof window === "undefined") return;
   localStorage.setItem(PREF_KEY, on ? "1" : "0");
   if (on) {
-    // Allow a check immediately after turning back on
     try {
       localStorage.removeItem(LAST_RUN_KEY);
     } catch {
@@ -66,19 +65,37 @@ export async function requestNotificationPermission(): Promise<
 }
 
 function resolveDueDate(item: ReminderItem): string | null {
-  if (item.due_date) return String(item.due_date).slice(0, 10);
   const day = Number(item.due_day);
-  if (!day || day < 1 || day > 31) return null;
+  const stored = item.due_date ? String(item.due_date).slice(0, 10) : null;
 
   const today = new Date();
+  const startToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+
+  // If stored due_date is still today or in the future, use it
+  if (stored) {
+    const storedDate = new Date(`${stored}T00:00:00`);
+    if (!Number.isNaN(storedDate.getTime()) && storedDate >= startToday) {
+      return stored;
+    }
+  }
+
+  // Roll forward from due_day (or from a stale due_date's day-of-month)
+  const rollDay =
+    day >= 1 && day <= 31
+      ? day
+      : stored
+        ? new Date(`${stored}T00:00:00`).getDate()
+        : 0;
+
+  if (!rollDay || rollDay < 1 || rollDay > 31) return stored;
+
   const y = today.getFullYear();
   const m = today.getMonth();
   const thisLast = new Date(y, m + 1, 0).getDate();
-  let due = new Date(y, m, Math.min(day, thisLast));
-  const startToday = new Date(y, m, today.getDate());
+  let due = new Date(y, m, Math.min(rollDay, thisLast));
   if (due < startToday) {
     const nextLast = new Date(y, m + 2, 0).getDate();
-    due = new Date(y, m + 1, Math.min(day, nextLast));
+    due = new Date(y, m + 1, Math.min(rollDay, nextLast));
   }
   const mm = String(due.getMonth() + 1).padStart(2, "0");
   const dd = String(due.getDate()).padStart(2, "0");
@@ -186,7 +203,6 @@ export async function checkAndNotifyDueItems(
   if (!opts?.force) {
     try {
       const last = Number(localStorage.getItem(LAST_RUN_KEY) || 0);
-      // 5 minutes (was 30) — still avoids spam when switching tabs
       if (Date.now() - last < 5 * 60 * 1000) return 0;
       localStorage.setItem(LAST_RUN_KEY, String(Date.now()));
     } catch {
